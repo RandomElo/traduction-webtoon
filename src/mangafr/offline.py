@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import tempfile
 import zipfile
@@ -14,11 +15,14 @@ import httpx
 from .detect import model_path
 
 BASE = "https://argos-net.com/v1/"
-# nom -> (fichier, empreinte SHA-256)
-PACKAGES: dict[str, tuple[str, str | None]] = {
-    "en_fr": ("translate-en_fr-1_9.argosmodel", None),
-    "ja_en": ("translate-ja_en-1_1.argosmodel", None),
-    "ko_en": ("translate-ko_en-1_1.argosmodel", None),
+# nom -> (fichier, empreinte SHA-256 vérifiée après téléchargement)
+PACKAGES: dict[str, tuple[str, str]] = {
+    "en_fr": ("translate-en_fr-1_9.argosmodel",
+             "3a65ed83364f4e7b06e30f9dd823db1934899ed3ce839e63f46dc7b09dc797b4"),
+    "ja_en": ("translate-ja_en-1_1.argosmodel",
+             "623e3477959a815eb0a5ef53e09079ae8f1f9d3bbcd230473baf28c03fb83335"),
+    "ko_en": ("translate-ko_en-1_1.argosmodel",
+             "6da8f3db6ca40f42b1875570a1c06856f6e17c7ef62845d85de217ba548c1471"),
 }
 # Il n'existe pas de modèle direct : le japonais et le coréen passent par l'anglais.
 ROUTES = {"en": ["en_fr"], "ja": ["ja_en", "en_fr"], "ko": ["ko_en", "en_fr"]}
@@ -54,7 +58,7 @@ def fetch_package(name: str) -> Path:
                 for chunk in resp.iter_bytes():
                     digest.update(chunk)
                     fh.write(chunk)
-        if expected and digest.hexdigest() != expected:
+        if digest.hexdigest() != expected:
             raise RuntimeError(f"Le modèle {name} n'a pas l'empreinte attendue")
         unpacked = Path(tmp) / "model"
         extract(archive, unpacked)
@@ -73,7 +77,16 @@ def _load(name: str):
     return translator, pieces
 
 
+def sentence_case(line: str) -> str:
+    """Les bulles sont en majuscules, ce qui déroute les modèles."""
+    if not line.isupper():
+        return line
+    line = re.sub(r"(^|[.!?…]\s+)(\w)", lambda m: m[1] + m[2].upper(), line.lower())
+    return re.sub(r"\bi\b", "I", line)
+
+
 def translate_lines(lines: list[str], lang: str) -> list[str]:
+    lines = [sentence_case(line) for line in lines]
     for name in ROUTES[lang]:
         translator, pieces = _load(name)
         results = translator.translate_batch(
@@ -82,7 +95,5 @@ def translate_lines(lines: list[str], lang: str) -> list[str]:
             replace_unknowns=True,
             max_decoding_length=256,
         )
-        lines = [
-            "".join(r.hypotheses[0]).replace("▁", " ").strip() for r in results
-        ]
+        lines = ["".join(r.hypotheses[0]).replace("▁", " ").strip() for r in results]
     return lines
