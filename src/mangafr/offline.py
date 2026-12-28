@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import shutil
 import tempfile
@@ -15,6 +16,8 @@ import httpx
 from .detect import model_path
 
 BASE = "https://argos-net.com/v1/"
+
+log = logging.getLogger(__name__)
 # nom -> (fichier, empreinte SHA-256 vérifiée après téléchargement)
 PACKAGES: dict[str, tuple[str, str]] = {
     "en_fr": ("translate-en_fr-1_9.argosmodel",
@@ -49,7 +52,7 @@ def fetch_package(name: str) -> Path:
         return target
     filename, expected = PACKAGES[name]
     root.mkdir(parents=True, exist_ok=True)
-    print(f"Téléchargement du modèle de traduction {name} (une seule fois)...")
+    log.info("Téléchargement du modèle de traduction %s (une seule fois)...", name)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         archive, digest = Path(tmp) / filename, hashlib.sha256()
         with httpx.stream("GET", BASE + filename, follow_redirects=True, timeout=120) as resp:
@@ -79,7 +82,9 @@ def _load(name: str):
 
 def sentence_case(line: str) -> str:
     """Les bulles sont en majuscules, ce qui déroute les modèles."""
-    if not line.isupper():
+    letters = [c for c in line if c.isalpha() and c.lower() != c.upper()]
+    # Le lettrage mêle parfois des minuscules (« YoU ») : la majorité décide.
+    if not letters or sum(c.isupper() for c in letters) < 0.7 * len(letters):
         return line
     line = re.sub(r"(^|[.!?…]\s+)(\w)", lambda m: m[1] + m[2].upper(), line.lower())
     return re.sub(r"\bi\b", "I", line)

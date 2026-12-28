@@ -45,6 +45,14 @@ Le profil utilisé est propre à l'application, pas celui de votre Chrome.
 
 Données : `%APPDATA%\mangafr` (Windows) ou `~/.local/share/mangafr` (Linux).
 
+## Journal et dépannage
+
+Tout est consigné dans `logs/mangafr.log` (dossier de données, 5 fichiers de 2 Mo) : pages
+demandées, réponses des sites, chapitres et images retenus ou écartés, durées, texte lu et
+traduit, erreurs avec leur détail. La clé API et le jeton sont masqués. Le journal contient les
+adresses des sites visités : relisez-le avant de le partager. Dans l'application : **Réglages**,
+*Journal*. En ligne de commande : `mangafr -v translate …`.
+
 ## Installation depuis les sources
 
 Python 3.10 ou plus.

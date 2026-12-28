@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import logging
 import os
 import socket
 from pathlib import Path
@@ -19,7 +20,10 @@ MAX_PIXELS = 60_000_000
 MAX_REDIRECTS = 5
 MAX_CANDIDATES = 8
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-USER_AGENT = "mangafr/0.1"
+# Certains sites (Wikimedia) limitent les programmes qui ne disent pas ce qu'ils sont.
+USER_AGENT = "TraductionWebtoon/0.3 (desktop comic reader; httpx)"
+
+log = logging.getLogger(__name__)
 
 
 class FetchError(Exception):
@@ -55,9 +59,11 @@ def _get(client, url: str, allow_private: bool, referer: str | None = None):
         check_url(url, allow_private)
         with client.stream("GET", url, headers=headers) as resp:
             if resp.is_redirect:
+                log.debug("%s redirige vers %s", url, resp.headers["location"])
                 url = urljoin(url, resp.headers["location"])
                 continue
             if resp.status_code != 200:
+                log.debug("HTTP %s pour %s", resp.status_code, url)
                 raise FetchError(
                     f"Erreur HTTP {resp.status_code} pour {url}",
                     resp.status_code,
@@ -70,6 +76,7 @@ def _get(client, url: str, allow_private: bool, referer: str | None = None):
                 data += chunk
                 if len(data) > limit:
                     raise FetchError(f"Fichier trop volumineux : {url}")
+            log.debug("HTTP 200 %s (%s, %d Ko)", url, ctype.split(";")[0], len(data) // 1024)
             return bytes(data), ctype, url
     raise FetchError("Trop de redirections")
 

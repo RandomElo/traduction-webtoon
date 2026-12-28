@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import logging
 import threading
-import traceback
 
 from .browser import CaptchaError
 from .crawler import Fetcher, chapter_images
@@ -12,6 +12,8 @@ from .pipeline import process_image
 from .translate import TranslateError
 
 RETRY_DELAYS = (60, 300, 900)
+
+log = logging.getLogger(__name__)
 
 
 class Worker(threading.Thread):
@@ -58,12 +60,14 @@ class Worker(threading.Thread):
             except TranslateError as exc:
                 if delay is None:
                     raise
+                log.warning("%s Nouvel essai dans %d s.", exc, delay)
                 self.library.update(series["id"], error=f"{exc} Nouvel essai dans {delay} s.")
                 if self.stopping.wait(delay) or self._paused(series["id"]):
                     raise
 
     def run_chapter(self, series: dict, chapter: dict) -> None:
         sid, cid = series["id"], chapter["id"]
+        log.info("Chapitre %s de « %s » : %s", cid, series["title"], chapter["url"])
         self.library.update(sid, cid, status="running", error="")
         fetcher = self.make_fetcher()
         try:
@@ -77,21 +81,25 @@ class Worker(threading.Thread):
                     return
                 folder = self.library.page_dir(sid, cid, number)
                 if not (folder / "final.png").is_file():
+                    log.info("Page %d/%d", number, len(images))
                     self._translate_page(series, url, image, folder)
                     for name in ("clean.png", "debug.png"):
                         (folder / name).unlink(missing_ok=True)
                 self.library.update(sid, cid, done=number)
                 self.library.update(sid, error="")
             self.library.update(sid, cid, status="done")
+            log.info("Chapitre %s terminé (%d pages)", cid, len(images))
         except CaptchaError as exc:
+            log.warning("Série mise en pause : %s", exc)
             self.library.update(sid, cid, status="pending")
             self.library.update(sid, paused=True, error=f"{exc}. Cliquez sur Reprendre.")
         except TranslateError as exc:
             # Le traducteur ne répond plus : inutile d'enchaîner les chapitres.
+            log.error("Série mise en pause, traducteur en échec : %s", exc)
             self.library.update(sid, cid, status="pending")
             self.library.update(sid, paused=True, error=str(exc))
-        except Exception as exc:  # noqa: BLE001 - un chapitre raté n'arrête pas la file
-            traceback.print_exc()
+        except Exception as exc:
+            log.exception("Chapitre %s en échec", cid)
             self.library.update(sid, cid, status="failed", error=str(exc)[:300])
         finally:
             fetcher.close()

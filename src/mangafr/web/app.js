@@ -174,7 +174,8 @@ function settingsView() {
   const s = state.settings;
   const key = h("input", {class: "text", type: "password", autocomplete: "off"});
   const lan = h("input", {type: "checkbox", checked: s.lan, id: "lan",
-    onchange: () => api("/api/settings", {lan: lan.checked}).then(refresh, fail)});
+    onchange: () => api("/api/settings", {lan: lan.checked})
+      .then(refresh).then(() => paint(true), fail)});
   return [h("div", {class: "narrow"},
     h("div", {class: "head"}, h("h1", {}, "Réglages")),
     h("p", {class: "field"}, h("span", {class: "label"}, "Traducteur automatique"),
@@ -186,13 +187,33 @@ function settingsView() {
         "Clé API Anthropic, facultative — " + (s.claude ? "configurée" : "aucune")), key),
       h("p", {class: "field"}, h("button", {class: "btn", onclick: () =>
         api("/api/settings", {api_key: key.value}).then(() => {
-          key.value = ""; toast("Clé enregistrée"); refresh();
+          key.value = ""; toast("Clé enregistrée"); refresh().then(() => paint(true));
         }, fail)}, "Enregistrer la clé")),
       h("label", {class: "check"}, lan, h("span", {}, "Autoriser le téléphone. ",
         "Réseau de confiance uniquement : la connexion n'est pas chiffrée.")),
       s.phone_url && h("div", {}, h("p", {class: "label", style: "margin-top:18px"},
         "Lien à saisir dans l'application Android"), h("code", {class: "url"}, s.phone_url)),
-    ] : h("p", {}, "Les autres réglages se changent depuis le PC."))];
+    ] : h("p", {}, "Les autres réglages se changent depuis le PC.")),
+    s.local && logsBox()];
+}
+
+function logsBox() {
+  const output = h("pre", {class: "log"});
+  const errors = h("input", {type: "checkbox"});
+  const where = h("p", {class: "label"});
+  const load = () => api(`/api/logs?errors=${errors.checked ? 1 : 0}`).then(data => {
+    output.textContent = data.text || "Rien à signaler.";
+    where.textContent = data.path;
+    output.scrollTop = output.scrollHeight;
+  }, fail);
+  errors.onchange = load;
+  load();
+  return h("section", {class: "journal"}, h("h2", {}, "Journal"),
+    h("div", {class: "actions"},
+      h("label", {class: "check"}, errors, "Problèmes seulement"),
+      h("button", {class: "quiet", type: "button", onclick: load}, "Actualiser"),
+      h("a", {class: "quiet", href: "/logs.txt"}, "Télécharger")),
+    output, where);
 }
 
 function ticker() {
@@ -276,7 +297,7 @@ function paint(force) {
   ticker();
   if (page === "r") return;
   // Le formulaire d'ajout et la saisie d'une clé ne sont pas redessinés pendant la frappe.
-  if (!force && (page === "add" || page === "settings" && view.querySelector("input:focus"))) return;
+  if (!force && (page === "add" || page === "settings")) return;
   const next = JSON.stringify([page, a, state]);
   if (!force && next === painted) return;
   painted = next;

@@ -142,3 +142,10 @@ body.reading main{padding:0;max-width:none}
   .bar .wide{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Journal */
+.journal{margin-top:40px;border-top:1px solid var(--rule);padding-top:24px}
+.journal h2{font-weight:900;font-stretch:125%;text-transform:uppercase;margin-bottom:12px}
+.log{height:420px;overflow:auto;background:var(--ink);color:var(--paper);padding:14px;margin:12px 0 6px;
+  font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}
+.journal .label{text-transform:none;letter-spacing:0;word-break:break-all}

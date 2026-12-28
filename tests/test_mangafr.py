@@ -221,3 +221,18 @@ def test_letter_touching_the_outline_is_still_inside_the_bubble():
     d.rectangle((84, 232, 110, 250), fill="black")  # « lettre » collée au bord gauche
     region = bubble_region(np.array(page.convert("L")), [130, 200, 330, 280])
     assert region[240, 95] and region[240, 230] and not region[30, 30]
+
+
+def test_defects_seen_on_real_pages():
+    from mangafr.detect import complete_boxes, merge_boxes
+    from mangafr.offline import sentence_case
+    from mangafr.pipeline import has_words
+
+    assert not has_words("eee") and not has_words("...") and not has_words("U\\4...")
+    assert has_words("NO.") and has_words("明日に?")
+    assert sentence_case("IF YoU LOVED ME.") == "If you loved me."
+    assert merge_boxes([[0, 0, 200, 180], [30, 0, 170, 60]]) == [[0, 0, 200, 180]]
+    mask = np.zeros((600, 900), np.uint8)
+    mask[100:120, 100:300] = 255  # une ligne de texte
+    [box] = complete_boxes([[140, 100, 300, 120]], mask)
+    assert box[0] <= 105 and box[2] >= 295

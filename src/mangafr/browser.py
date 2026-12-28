@@ -6,6 +6,7 @@ vérifiée comme les autres téléchargements : une page web ne peut pas atteind
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -23,6 +24,8 @@ MAX_SECONDS = 180
 LOAD_MORE = re.compile(
     r"load more|show more|more chapters|voir plus|afficher plus|더보기", re.IGNORECASE
 )
+
+log = logging.getLogger(__name__)
 
 
 AUTO_WAIT = 8  # certaines vérifications passent seules
@@ -72,9 +75,11 @@ def _options() -> dict:
 def _first_browser(start):
     for candidate in _candidates():
         try:
-            return start(**_options(), **candidate)
-        except Exception:  # noqa: BLE001, S112 - on essaie le navigateur suivant
-            continue
+            started = start(**_options(), **candidate)
+            log.debug("Navigateur démarré : %s", candidate or "Chromium de Playwright")
+            return started
+        except Exception as exc:  # noqa: BLE001 - on essaie le navigateur suivant
+            log.debug("Navigateur %s indisponible : %s", candidate, str(exc).split("\n")[0])
     raise BrowserError(
         "Ce site a besoin d'un navigateur : installez Google Chrome, Microsoft Edge ou Chromium."
     )
@@ -104,7 +109,9 @@ def _guard(route, allow_private: bool, images: dict[str, bytes]) -> None:
             if len(body) <= MAX_IMAGE_BYTES:
                 images[request.url] = body
         route.fulfill(response=response)
-    except Exception:  # noqa: BLE001 - adresse refusée, réseau coupé ou page fermée
+    except Exception as exc:  # noqa: BLE001 - adresse refusée, réseau coupé ou page fermée
+        log.debug("Requête de la page abandonnée %s : %s", request.url,
+                  str(exc).split("\n")[0])
         try:
             route.abort()
         except Exception:  # noqa: BLE001, S110
@@ -157,8 +164,10 @@ def _visit(playwright, url, allow_private, images, profile: str, visible: bool):
         context.route("**/*", lambda route: _guard(route, allow_private, images))
         context.route_web_socket("**/*", lambda socket: socket.close())
     page = context.pages[0] if context.pages else context.new_page()
-    page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    return context, page, received
+    response = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+    status = response.status if response else 200
+    log.debug("Navigateur : HTTP %s pour %s", status, url)
+    return context, page, received, status
 
 
 def _keep_images(responses, images: dict[str, bytes]) -> None:
@@ -195,9 +204,15 @@ def render(
         with _lock, tempfile.TemporaryDirectory() as temporary, sync_playwright() as playwright:
             # Profil réservé à l'application (jamais celui de votre Chrome) : garde les cookies.
             folder = str(profile or temporary)
-            context, page, _ = _visit(playwright, url, allow_private, images, folder, False)
+            context, page, _, status = _visit(
+                playwright, url, allow_private, images, folder, False
+            )
             try:
+                challenged = _is_challenge(page)
                 if _passes(page, AUTO_WAIT):
+                    # Une page d'erreur ne doit pas passer pour une série ou un chapitre.
+                    if status >= 400 and not challenged:
+                        raise BrowserError(f"Le site répond par une erreur {status} : {url}")
                     return _scroll(page), images
             finally:
                 context.close()
@@ -206,16 +221,18 @@ def render(
             )
             if show and no_screen:
                 raise CaptchaError("Le site demande une vérification et aucun écran n'est là")
-            context, page, received = _visit(
+            context, page, received, _ = _visit(
                 playwright, url, allow_private, images, folder, show
             )
             try:
                 waiting_url = url
+                log.warning("Vérification demandée par le site, en attente : %s", url)
                 if on_challenge:
                     on_challenge(page)
                 if not _passes(page, HUMAN_WAIT):
                     raise CaptchaError("La vérification du site n'a pas été faite à temps")
                 waiting_url = None
+                log.info("Vérification faite, lecture de la page")
                 snapshots = _scroll(page)
                 _keep_images(received, images)
                 return snapshots, images
