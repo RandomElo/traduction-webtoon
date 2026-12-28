@@ -3,7 +3,33 @@
 Donnez un lien vers une page de manga libre de droits : `mangafr` la télécharge, repère le texte,
 le lit, le traduit en français, efface l'original et réécrit la version française dans les bulles.
 
-## Installation
+## Applications
+
+Les versions prêtes à l'emploi sont fabriquées par GitHub : onglet **Actions**, workflow
+**applications**, dernière exécution réussie, section **Artifacts**.
+
+| Fichier | Utilisation |
+|---|---|
+| `mangafr-windows` | décompresser, lancer `mangafr\mangafr.exe` (Windows peut avertir : « Informations complémentaires » puis « Exécuter quand même ») |
+| `mangafr-linux` | `tar xzf mangafr-linux.tar.gz && ./mangafr/mangafr` |
+| `mangafr-android` | installer l'APK (autoriser les sources inconnues) |
+
+L'application s'ouvre dans le navigateur. Collez le lien de la page d'une série, cochez les
+chapitres, confirmez la licence : ils sont traduits l'un après l'autre et rangés dans la
+**Bibliothèque**, avec un lecteur, la correction des bulles et l'export CBZ. La file reprend là
+où elle s'était arrêtée. Au premier chapitre, le modèle de détection (95 Mo) est téléchargé.
+
+**Android** est un compagnon du PC (la traduction tourne sur le PC) : sur le PC, *Réglages* puis
+*Autoriser le téléphone*, et recopiez le lien dans l'application. Même Wi-Fi obligatoire. Pour
+lire sans le PC, téléchargez le CBZ d'un chapitre et ouvrez-le avec un lecteur de BD. L'APK est
+signé avec une clé de test qui change à chaque fabrication : désinstallez avant de mettre à jour.
+
+La recherche de chapitres lit les pages web ordinaires et respecte `robots.txt`. Elle ne sait pas
+lire les sites chargés par JavaScript, et ne contourne ni connexion ni paiement.
+
+Données : `%APPDATA%\mangafr` (Windows) ou `~/.local/share/mangafr` (Linux).
+
+## Installation depuis les sources
 
 Python 3.10 ou plus.
 
@@ -64,9 +90,9 @@ Aucun appel réseau n'est fait. Les onomatopées sont laissées telles quelles
 - Les pages chargées par JavaScript ne sont pas lues : donnez le lien direct de l'image.
 - Le texte posé sur le dessin ou les trames est effacé de façon approximative.
 - Sans Claude ni manga-ocr, la lecture du japonais est souvent fautive.
-- Les longues bandes de webtoon sont analysées par tranches. Langues sources : japonais et anglais
-  seulement (pas le coréen ni le chinois).
-- Une seule page par lien (plusieurs liens possibles sur la même commande).
+- Les longues bandes de webtoon sont analysées par tranches. Langues sources : japonais, anglais et
+  coréen (le coréen n'a pas été essayé sur de vraies pages).
+- La commande `translate` traite une page par lien ; les séries passent par l'application.
 
 ## Droits et confidentialité
 

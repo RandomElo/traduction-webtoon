@@ -16,7 +16,7 @@ from .models import Block
 DEFAULT_MODEL = "claude-opus-5-6"
 GOOGLE_URL = "https://translate.googleapis.com/translate_a/single"
 KINDS = ["dialogue", "pensee", "narration", "onomatopee"]
-LANG_NAMES = {"ja": "japonais", "en": "anglais"}
+LANG_NAMES = {"ja": "japonais", "en": "anglais", "ko": "coréen"}
 
 SCHEMA = {
     "type": "object",
@@ -141,24 +141,35 @@ def translate_claude(page: Image.Image, blocks: list[Block], lang: str, client=N
             b.source_text, b.translation, b.kind = r["source_text"], r["french"], r["kind"]
 
 
+def _google(client: httpx.Client, text: str, lang: str) -> str:
+    try:
+        resp = client.get(
+            GOOGLE_URL,
+            params={"client": "gtx", "sl": lang, "tl": "fr", "dt": "t", "q": text},
+        )
+        if resp.status_code in (302, 429):
+            raise TranslateError(
+                "Google bloque temporairement l'accès gratuit (trop de requêtes). "
+                "Réessayez plus tard ou utilisez --translator claude."
+            )
+        resp.raise_for_status()
+        return "".join(part[0] for part in resp.json()[0] if part[0])
+    except (httpx.HTTPError, ValueError, IndexError, TypeError) as exc:
+        raise TranslateError(f"Google Traduction a échoué : {exc}") from exc
+
+
 def translate_google(blocks: list[Block], lang: str, transport=None) -> None:
-    """Point d'accès non officiel de Google Traduction : gratuit, qualité moyenne."""
+    """Point d'accès non officiel de Google Traduction : gratuit, qualité moyenne.
+
+    Toute la page part en une seule requête (une bulle par ligne) pour limiter les blocages.
+    """
+    todo = [b for b in blocks if b.source_text.strip()]
+    if not todo:
+        return
     with httpx.Client(timeout=30, transport=transport) as client:
-        for b in blocks:
-            if not b.source_text.strip():
-                continue
-            try:
-                resp = client.get(
-                    GOOGLE_URL,
-                    params={"client": "gtx", "sl": lang, "tl": "fr", "dt": "t",
-                            "q": b.source_text},
-                )
-                if resp.status_code in (302, 429):
-                    raise TranslateError(
-                        "Google bloque temporairement l'accès gratuit (trop de requêtes). "
-                        "Réessayez plus tard ou utilisez --translator claude."
-                    )
-                resp.raise_for_status()
-                b.translation = "".join(part[0] for part in resp.json()[0] if part[0])
-            except (httpx.HTTPError, ValueError, IndexError, TypeError) as exc:
-                raise TranslateError(f"Google Traduction a échoué : {exc}") from exc
+        lines = [" ".join(b.source_text.split()) for b in todo]
+        results = _google(client, "\n".join(lines), lang).split("\n")
+        if len(results) != len(todo):  # lignes fusionnées : on reprend bulle par bulle
+            results = [_google(client, line, lang) for line in lines]
+        for block, result in zip(todo, results, strict=True):
+            block.translation = result.strip()

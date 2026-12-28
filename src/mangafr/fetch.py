@@ -23,7 +23,10 @@ USER_AGENT = "mangafr/0.1"
 
 
 class FetchError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None, retry_after: str | None = None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 def check_url(url: str, allow_private: bool = False) -> None:
@@ -55,7 +58,11 @@ def _get(client, url: str, allow_private: bool, referer: str | None = None):
                 url = urljoin(url, resp.headers["location"])
                 continue
             if resp.status_code != 200:
-                raise FetchError(f"Erreur HTTP {resp.status_code} pour {url}")
+                raise FetchError(
+                    f"Erreur HTTP {resp.status_code} pour {url}",
+                    resp.status_code,
+                    resp.headers.get("retry-after"),
+                )
             ctype = resp.headers.get("content-type", "")
             limit = MAX_HTML_BYTES if "html" in ctype else MAX_IMAGE_BYTES
             data = bytearray()

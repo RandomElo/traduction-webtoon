@@ -1,0 +1,15 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "fr.mangafr"
+    compileSdk 34
+    defaultConfig {
+        applicationId "fr.mangafr"
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName "0.2.0"
+    }
+}

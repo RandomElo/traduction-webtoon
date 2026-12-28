@@ -37,6 +37,26 @@ def process(
     uppercase: bool = True,
 ) -> Page:
     image, real_source = load_page(source, allow_private, image_index)
+    return process_image(
+        image, real_source, workdir,
+        source_lang=source_lang, detector=detector, ocr_engine=ocr_engine,
+        translator=translator, translate_sfx=translate_sfx, font=font, uppercase=uppercase,
+    )
+
+
+def process_image(
+    image: Image.Image,
+    real_source: str,
+    workdir: Path,
+    *,
+    source_lang: str = "ja",
+    detector: str = "auto",
+    ocr_engine: str = "auto",
+    translator: str = "auto",
+    translate_sfx: bool = False,
+    font: str | None = None,
+    uppercase: bool = True,
+) -> Page:
     workdir.mkdir(parents=True, exist_ok=True)
     image.save(workdir / "original.png")
     rgb = np.array(image)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -46,11 +47,16 @@ def fetch_model() -> Path:
     return path
 
 
-def detect_ctd(rgb: np.ndarray) -> tuple[list[Box], np.ndarray]:
-    """comic-text-detector : retourne (blocs, masque des pixels de texte)."""
+@lru_cache(maxsize=1)
+def _session(path: str):
     import onnxruntime as ort
 
-    session = ort.InferenceSession(str(fetch_model()), providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+
+
+def detect_ctd(rgb: np.ndarray) -> tuple[list[Box], np.ndarray]:
+    """comic-text-detector : retourne (blocs, masque des pixels de texte)."""
+    session = _session(str(fetch_model()))
     h, w = rgb.shape[:2]
     ratio = CTD_SIZE / max(h, w)
     nw, nh = round(w * ratio), round(h * ratio)
