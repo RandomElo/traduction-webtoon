@@ -4,10 +4,12 @@ import json
 
 import httpx
 import pytest
+from bs4 import BeautifulSoup
+from PIL import Image
 from test_mangafr import make_page, png
 
 from mangafr import browser, jobs, pipeline
-from mangafr.crawler import Fetcher, chapter_images, find_series
+from mangafr.crawler import Fetcher, _only_pages, chapter_images, find_series, parse_chapters
 from mangafr.fetch import FetchError
 from mangafr.server import App
 
@@ -81,6 +83,7 @@ def test_server_requires_token_and_known_host(app):
         assert c.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
         assert c.post("/api/series/x/delete", json={}).status_code == 403
         assert c.get("/img/..%2f..%2fconfig/0001/1").status_code == 404
+        assert c.get("/api/logs").json()["path"].endswith("mangafr.log")
 
 
 def test_add_series_translate_read_and_correct(app):
@@ -120,3 +123,39 @@ def test_blocked_translator_pauses_series(app, monkeypatch):
     app.worker.run_chapter(*app.worker.next_task())
     series = json.loads(json.dumps(app.library.list()[0]))
     assert series["paused"] and series["chapters"][0]["status"] == "pending"
+
+
+def test_chapter_lists_seen_on_real_sites():
+    def chapters(html, url="https://example.org/s"):
+        found = parse_chapters(BeautifulSoup(html, "html.parser"), url, None)
+        return [(c.number, c.title) for c in sorted(found, key=lambda c: c.number)]
+
+    # Pepper&Carrot : vignettes sans texte, et une variante « haute définition ».
+    html = ('<a href="/c/ep01_Potion-of-Flight.html"><img alt="Potion de vol"></a>'
+            '<a href="/c/ep02_Rainbow.html"><img></a><a href="/c/ep02_Rainbow__hd.html">HD</a>')
+    assert chapters(html) == [(1, "Potion de vol"), (2, "ep02 Rainbow")]
+    # Mimi & Eunice : « March 2011 » n'est pas un chapitre.
+    assert chapters('<a href="/2011/03/">March 2011</a><a href="/2012/03/">March 2012</a>') == []
+    # xkcd : liste d'adresses numériques.
+    html = "".join(f'<a href="/{n}/">BD {n}</a>' for n in range(1, 8))
+    assert [n for n, _ in chapters(html)] == list(range(1, 8))
+
+
+def test_banners_do_not_evict_the_comic():
+    sizes = [(520, 100), (520, 100), (1480, 1100)]
+    pages = [(str(i), Image.new("L", size)) for i, size in enumerate(sizes)]
+    assert [u for u, _ in _only_pages(pages)] == ["2"]
+
+
+def test_a_chapter_link_gives_that_chapter_only():
+    nav = '<a href="/c/ep01">First</a><a href="/c/ep02">Previous</a><a href="/c/ep04">Next</a>'
+
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, text=nav, headers={"content-type": "text/html"})
+
+    f = Fetcher(allow_private=True, delay=0, transport=httpx.MockTransport(handler),
+                render=no_browser)
+    _, chapters = find_series(f, "https://example.org/c/ep03")
+    assert [c.url for c in chapters] == ["https://example.org/c/ep03"]

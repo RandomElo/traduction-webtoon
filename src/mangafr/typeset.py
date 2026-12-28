@@ -137,7 +137,8 @@ def typeset(
     draw = ImageDraw.Draw(out)
     path = str(font_path or FONT)
     w, h = out.size
-    ref = min(h, round(w * 1.5))  # une bande de webtoon ne grossit pas la police
+    # Ni minuscule sur une bande dessinée large, ni énorme sur une longue bande de webtoon.
+    ref = min(max(h, w), round(w * 1.5))
     low = max(9, round(ref * 0.010))
     high = max(low, round(ref * 0.028))
     for block in blocks:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -19,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
-from . import browser
+from . import browser, logs
 from .crawler import Fetcher, find_series
 from .fetch import FetchError
 from .jobs import Worker
@@ -38,6 +39,8 @@ STATIC = {
 MAX_BODY = 1024 * 1024
 COOKIE = "mangafr_token"
 
+log = logging.getLogger(__name__)
+
 
 def lan_ip() -> str | None:
     """Adresse du PC sur le réseau local (aucun paquet n'est envoyé)."""
@@ -53,6 +56,7 @@ def lan_ip() -> str | None:
 class App:
     def __init__(self, root: Path, port: int = 8737, make_fetcher=None, detector="auto"):
         make_fetcher = make_fetcher or partial(Fetcher, profile=root / "browser")
+        self.root = root
         self.library = Library(root)
         self.make_fetcher = make_fetcher
         self.worker = Worker(self.library, make_fetcher, detector)
@@ -126,8 +130,9 @@ class App:
 class Handler(BaseHTTPRequestHandler):
     server_version = "mangafr"
 
-    def log_message(self, *args) -> None:  # les adresses contiennent le jeton
-        pass
+    def log_message(self, fmt, *args) -> None:
+        # Jamais la ligne de requête : elle peut contenir le jeton.
+        log.debug("%s %s %s", self.client_address[0], self.command, urlparse(self.path).path)
 
     @property
     def app(self) -> App:
@@ -170,12 +175,17 @@ class Handler(BaseHTTPRequestHandler):
             jar = SimpleCookie()
         if COOKIE in jar and self._valid(jar[COOKIE].value):
             return True
+        log.warning("Accès refusé à %s", self.client_address[0])
         time.sleep(0.3)  # freine les essais de jetons
         self._json({"error": "Accès refusé : ouvrez le lien fourni par l'application"}, 401)
         return False
 
     def _is_local(self) -> bool:
         return self.client_address[0] == "127.0.0.1"
+
+    def _crash(self) -> None:
+        log.exception("Erreur sur %s", urlparse(self.path).path)
+        self._json({"error": "Erreur interne : consultez le journal"}, 500)
 
     def do_GET(self):
         if not self._check():
@@ -188,6 +198,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, (WEB / name).read_bytes(), ctype)
             elif m := re.fullmatch(r"/cover/([a-z0-9-]+)", path):
                 self._send(200, lib.cover(m[1]), "image/jpeg")
+            elif path in ("/api/logs", "/logs.txt"):
+                if not self._is_local():
+                    return self._json({"error": "Le journal se lit depuis le PC"}, 403)
+                query = parse_qs(urlparse(self.path).query)
+                if path == "/api/logs":
+                    errors = query.get("errors") == ["1"]
+                    self._json({"text": logs.tail(self.app.root, errors_only=errors),
+                                "path": str(logs.log_file(self.app.root))})
+                else:
+                    self._send(
+                        200, logs.tail(self.app.root, lines=20000).encode(),
+                        "text/plain; charset=utf-8",
+                        [("Content-Disposition", 'attachment; filename="mangafr.log"')],
+                    )
             elif path == "/api/state":
                 self._json(self.app.state(self._is_local()))
             elif m := re.fullmatch(r"/api/chapter/([a-z0-9-]+)/(\d{4})", path):
@@ -216,6 +240,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "Introuvable"}, 404)
         except (KeyError, FileNotFoundError):
             self._json({"error": "Introuvable"}, 404)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # le navigateur a fermé la connexion
+        except Exception:  # noqa: BLE001 - journalisée puis signalée
+            self._crash()
 
     def do_POST(self):
         if not self._check():
@@ -230,11 +258,15 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length) or b"{}")
             self._json(self._post(urlparse(self.path).path, data))
         except FetchError as exc:
+            log.warning("%s : %s", urlparse(self.path).path, exc)
             self._json({"error": str(exc)}, 400)
         except (KeyError, FileNotFoundError):
             self._json({"error": "Introuvable"}, 404)
         except (ValueError, TypeError, AttributeError):
+            log.warning("Requête invalide", exc_info=True)
             self._json({"error": "Requête invalide"}, 400)
+        except Exception:  # noqa: BLE001 - journalisée puis signalée
+            self._crash()
 
     def _post(self, path: str, data: dict) -> dict:
         app, lib = self.app, self.app.library

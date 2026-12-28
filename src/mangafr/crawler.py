@@ -6,11 +6,11 @@ connexion ou de paiement.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
 from functools import partial
-from statistics import median
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -20,20 +20,24 @@ from PIL import Image
 
 from . import browser
 from .fetch import USER_AGENT, FetchError, _get, decode_image
+from .logs import timed
 
 MAX_LIST_PAGES = 50
 MAX_CHAPTERS = 2000
 MAX_IMAGES = 300
+NAVIGATION_LINKS = 8  # « premier, précédent, suivant, dernier » et variantes
 MIN_WIDTH = 400
 MIN_HEIGHT = 60  # en dessous : un filet ou une signature, pas une page
 PROTECTED = (403, 429, 503)  # le site refuse le simple téléchargement
 FEW_PAGES = 3  # en dessous, on retente avec le navigateur
 
 CHAPTER_RE = re.compile(
-    r"(?:chapitre|chapter|chap|episode|épisode|ep|ch)(?:_no=|no=|=|[\s_\-./#:])*(\d+(?:\.\d+)?)",
+    r"(?<![a-zà-ÿ])(?:chapitre|chapter|chap|episode|épisode|ep|ch)(?:_no=|no=|=|[\s_\-./#:])*(\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 SKIP_HINTS = ("logo", "icon", "avatar", "banner", "thumb", "button", "emoji")
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -87,14 +91,21 @@ class Fetcher:
                     robots.allow_all = True
             robots.modified()
             self._robots[root] = robots
-        return self._robots[root].can_fetch(USER_AGENT, url)
+        allowed = self._robots[root].can_fetch(USER_AGENT, url)
+        if not allowed:
+            log.warning("robots.txt interdit %s", url)
+        return allowed
 
     def render(self, url: str) -> list[str]:
         """Page affichée par le navigateur ; les images qu'il reçoit sont gardées."""
         if not self._allowed(url):
             raise FetchError(f"Le site interdit ce téléchargement (robots.txt) : {url}")
         self._wait(urlparse(url).netloc)
-        snapshots, images = self._render(url, self.allow_private)
+        log.info("Lecture avec le navigateur : %s", url)
+        with timed(log, "Navigateur sur %s", url):
+            snapshots, images = self._render(url, self.allow_private)
+        log.debug("Navigateur : %d état(s) de page, %d image(s) reçue(s)", len(snapshots),
+                  len(images))
         self._captured = images
         return snapshots
 
@@ -112,15 +123,51 @@ class Fetcher:
                     if exc.status not in (429, 503) or attempt == 3:
                         raise
                     wait = exc.retry_after or ""
+                    log.warning("Le site demande d'attendre (HTTP %s) : %s", exc.status, url)
                     self.sleep(min(int(wait) if wait.isdigit() else 10 * 2**attempt, 120))
         except httpx.HTTPError as exc:
             raise FetchError(f"Téléchargement impossible : {exc}") from exc
         raise AssertionError("inaccessible")
 
 
+def _chapter_title(link, text: str, url: str) -> str:
+    """Le texte du lien, sinon son infobulle ou celle de sa vignette, sinon l'adresse lisible."""
+    image = link.find("img")
+    for value in (text, link.get("title"), image and image.get("alt"), image and image.get("title")):
+        if value and value.strip() and not value.strip().lower().startswith("http"):
+            return " ".join(re.sub(r"\((?:click|cliquez)[^)]*\)", "", value, flags=re.IGNORECASE).split())
+    slug = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
+    slug = re.sub(r"\.\w{2,5}$", "", slug)
+    return " ".join(re.split(r"[_\-]+", slug)).strip() or url
+
+
+def _numbered_links(links) -> dict[str, Chapter]:
+    """Listes sans mot-clé : au moins cinq adresses du type /123/ (ex. archives de xkcd)."""
+    found: dict[str, Chapter] = {}
+    for link, url, text in links:
+        match = re.fullmatch(r"(?:/(?!(?:19|20)\d\d/)[\w-]+)?/(\d{1,5})/?", urlparse(url).path)
+        if match and not urlparse(url).query:
+            number = float(match.group(1))
+            found.setdefault(url, Chapter(number, _chapter_title(link, text, url), url))
+    return found if len(found) >= 5 else {}
+
+
+def _without_variants(chapters: list[Chapter]) -> list[Chapter]:
+    """Retire les variantes d'un même chapitre (version « haute définition », etc.)."""
+    stems = {(c.number, re.sub(r"(\.html?|/)$", "", c.url)) for c in chapters}
+    return [
+        c for c in chapters
+        if not any(
+            number == c.number and c.url.startswith((stem + "_", stem + "-hd"))
+            for number, stem in stems
+        )
+    ]
+
+
 def parse_chapters(soup: BeautifulSoup, base_url: str, selector: str | None) -> list[Chapter]:
     host = urlparse(base_url).netloc
     groups: dict[str, dict[str, Chapter]] = {}
+    links = []
     for a in soup.select(selector or "a[href]"):
         href = a.get("href")
         if not href:
@@ -129,6 +176,7 @@ def parse_chapters(soup: BeautifulSoup, base_url: str, selector: str | None) -> 
         if urlparse(url).netloc != host or url == base_url:
             continue
         text = " ".join(a.get_text(" ").split())
+        links.append((a, url, text))
         tail = url.split(host, 1)[1]
         match = CHAPTER_RE.search(tail) or CHAPTER_RE.search(text)
         if match:
@@ -142,10 +190,13 @@ def parse_chapters(soup: BeautifulSoup, base_url: str, selector: str | None) -> 
         shape = "" if selector else re.sub(r"\d+", "#", path.rsplit("/", 2)[0]) + (
             f"|{path.count('/')}"
         )
-        groups.setdefault(shape, {}).setdefault(url, Chapter(number, text or url, url))
-    if not groups:
-        return []
-    return list(max(groups.values(), key=len).values())
+        chapter = Chapter(number, _chapter_title(a, text, url), url)
+        known = groups.setdefault(shape, {}).setdefault(url, chapter)
+        if not known.title or (text and known.url == url and len(text) > len(known.title)):
+            known.title = chapter.title
+    best = max(groups.values(), key=len, default={})
+    numbered = {} if selector else _numbered_links(links)
+    return _without_variants(list((numbered if len(numbered) > len(best) else best).values()))
 
 
 def _title(soup: BeautifulSoup) -> str:
@@ -172,6 +223,11 @@ def _static_list(fetcher: Fetcher, url: str, selector: str | None):
     return title, chapters
 
 
+def _is_chapter_url(url: str) -> bool:
+    path = urlparse(url).path
+    return bool(CHAPTER_RE.search(path) or re.fullmatch(r"(?:/[a-z]+)?/\d{1,5}/?", path))
+
+
 def find_series(
     fetcher: Fetcher, url: str, selector: str | None = None, use_browser: bool = False
 ):
@@ -184,22 +240,34 @@ def find_series(
             if exc.status not in PROTECTED:
                 raise
             refused = exc
+            log.info("Le site refuse le téléchargement simple (HTTP %s)", exc.status)
+    log.debug("Liens de chapitres sans navigateur : %d", len(chapters))
     if not chapters:
         try:
             for html in fetcher.render(url):
                 soup = BeautifulSoup(html, "html.parser")
-                title = _title(soup) or title
+                title = title or _title(soup)
                 for chapter in parse_chapters(soup, url, selector):
                     chapters.setdefault(chapter.url, chapter)
         except browser.CaptchaError:
             raise
-        except browser.BrowserError:
+        except browser.BrowserError as exc:
+            log.warning("Navigateur : %s", exc)
             if use_browser:
                 raise
         if refused and not chapters and not title:
             raise refused
+    # Sur la page d'un chapitre, les quelques liens trouvés ne sont que la navigation.
+    if not selector and _is_chapter_url(url) and len(chapters) <= NAVIGATION_LINKS:
+        chapters = {}
+    if len(chapters) > MAX_CHAPTERS:
+        log.warning("%d chapitres, seuls les %d premiers sont gardés", len(chapters),
+                    MAX_CHAPTERS)
     ordered = sorted(chapters.values(), key=lambda c: c.number)[:MAX_CHAPTERS]
     title = " ".join(str(title or url).split())[:120]
+    if not ordered:
+        log.info("Aucune liste de chapitres : la page est traitée comme un chapitre unique")
+    log.info("Série « %s » : %d chapitre(s)", title, len(ordered) or 1)
     return title, ordered or [Chapter(1, title, url)]
 
 
@@ -229,15 +297,36 @@ def _download(fetcher, links, referer, url, selector):
             img_data, _, img_url = fetcher.get(link, referer=referer)
             image = decode_image(img_data)
         except FetchError as exc:
+            log.debug("Image ignorée %s : %s", link, exc)
             if exc.status in (401, 402, 403):
                 raise FetchError(f"Chapitre non accessible librement : {url}") from exc
             continue
         if selector or (image.width >= MIN_WIDTH and image.height >= MIN_HEIGHT):
             pages.append((img_url, image))
-    if pages and not selector:
-        # Les pages d'un chapitre ont à peu près la même largeur, pas les publicités.
-        usual = median(img.width for _, img in pages)
-        pages = [(u, i) for u, i in pages if abs(i.width - usual) <= 0.3 * usual]
+        else:
+            log.debug("Image trop petite (%dx%d) : %s", image.width, image.height, img_url)
+    return pages if selector else _only_pages(pages)
+
+
+def _only_pages(pages):
+    """Écarte bannières et publicités d'après les formes et les largeurs."""
+    # Une bande très plate est une bannière, sauf s'il n'y a rien d'autre.
+    tall = [(u, i) for u, i in pages if i.height >= 0.22 * i.width]
+    if tall:
+        pages = tall
+    if len(pages) > 2:
+        # Les pages d'un chapitre ont à peu près la même largeur. La référence est pondérée
+        # par la surface : quelques petites images ne doivent pas évincer les vraies pages.
+        ranked = sorted((i.width, i.width * i.height) for _, i in pages)
+        half, total = sum(area for _, area in ranked) / 2, 0
+        for usual, area in ranked:
+            total += area
+            if total >= half:
+                break
+        kept = [(u, i) for u, i in pages if abs(i.width - usual) <= 0.3 * usual]
+        if len(kept) < len(pages):
+            log.debug("%d image(s) de largeur inhabituelle écartées", len(pages) - len(kept))
+        pages = kept
     return pages
 
 
@@ -252,6 +341,7 @@ def chapter_images(
         except FetchError as exc:
             if exc.status not in PROTECTED:
                 raise
+            log.info("Le site refuse le téléchargement simple (HTTP %s)", exc.status)
         else:
             if "html" not in ctype:
                 return [(final, decode_image(data))]
@@ -268,9 +358,11 @@ def chapter_images(
                 pages = rendered
         except browser.CaptchaError:
             raise
-        except browser.BrowserError:
+        except browser.BrowserError as exc:
+            log.warning("Navigateur : %s", exc)
             if not pages:
                 raise
     if not pages:
         raise FetchError(f"Aucune page de manga trouvée : {url}")
+    log.info("%d page(s) trouvée(s) : %s", len(pages), url)
     return pages

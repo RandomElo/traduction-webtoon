@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import re
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import detect, ocr, translate
+from . import detect, logs, ocr, translate
 from .fetch import FetchError
+from .library import data_dir
 from .pipeline import process, render
+
+log = logging.getLogger(__name__)
 
 
 def slug(source: str) -> str:
@@ -57,8 +61,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--font", help="police TTF/OTF de remplacement")
         p.add_argument("--no-uppercase", action="store_true")
 
+    parser.add_argument("-v", "--verbose", action="store_true", help="journal détaillé")
     sub.add_parser("doctor", help="vérifier l'installation")
     args = parser.parse_args(argv)
+    logs.setup(data_dir(), args.verbose)
+    logs.install_excepthooks()
 
     if args.command == "doctor":
         doctor()
@@ -82,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
                 font=args.font, uppercase=not args.no_uppercase,
             )
         except (FetchError, ocr.OcrError, translate.TranslateError) as exc:
-            print(f"{source} : {exc}", file=sys.stderr)
+            log.error("%s : %s", source, exc)
+            log.debug("Détail", exc_info=True)
             failures += 1
             continue
         overflow = [b.id for b in page.blocks if b.overflow]

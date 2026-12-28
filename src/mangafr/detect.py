@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -20,6 +21,8 @@ CTD_SIZE = 1024
 
 Box = list[int]
 
+log = logging.getLogger(__name__)
+
 
 def model_path() -> Path:
     cache = os.environ.get("MANGAFR_CACHE") or Path.home() / ".cache" / "mangafr"
@@ -33,7 +36,7 @@ def fetch_model() -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     digest = hashlib.sha256()
-    print("Téléchargement du modèle de détection (95 Mo, une seule fois)...")
+    log.info("Téléchargement du modèle de détection (95 Mo, une seule fois)...")
     with httpx.stream("GET", CTD_URL, follow_redirects=True, timeout=60) as resp:
         resp.raise_for_status()
         with tmp.open("wb") as fh:
@@ -116,7 +119,7 @@ def detect_classical(rgb: np.ndarray) -> tuple[list[Box], np.ndarray]:
 
 
 def merge_boxes(boxes: list[Box]) -> list[Box]:
-    """Réunit les blocs qui se recouvrent (vus par deux tranches voisines)."""
+    """Réunit les blocs qui se recouvrent (imbriqués, ou vus par deux tranches)."""
     merged: list[Box] = []
     for box in boxes:
         box = list(box)
@@ -134,6 +137,29 @@ def merge_boxes(boxes: list[Box]) -> list[Box]:
                 break
         merged.append(box)
     return merged
+
+
+def complete_boxes(boxes: list[Box], mask: np.ndarray) -> list[Box]:
+    """Étend chaque bloc aux lettres détectées qui en dépassent."""
+    if not boxes:
+        return boxes
+    h, w = mask.shape
+    reach = max(3, round(min(w, 1.5 * h) / 150))  # relie les lettres d'une même ligne
+    joined = cv2.dilate(mask, np.ones((reach // 2 * 2 + 1, reach * 2 + 1), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
+    completed = []
+    for x0, y0, x1, y1 in boxes:
+        limit = 3 * (x1 - x0) * (y1 - y0)
+        out = [x0, y0, x1, y1]
+        for label in np.unique(labels[y0:y1, x0:x1]):
+            if label == 0:
+                continue
+            x, y, cw, ch, _ = stats[label]
+            if cw * ch <= limit:  # au-delà, c'est du dessin ou plusieurs bulles
+                out = [min(out[0], int(x) + reach), min(out[1], int(y) + reach // 2),
+                       max(out[2], int(x + cw) - reach), max(out[3], int(y + ch) - reach // 2)]
+        completed.append(out)
+    return completed
 
 
 def tiled(rgb: np.ndarray, detector) -> tuple[list[Box], np.ndarray]:
@@ -154,15 +180,21 @@ def tiled(rgb: np.ndarray, detector) -> tuple[list[Box], np.ndarray]:
     return merge_boxes(boxes), mask
 
 
+def _finish(found: tuple[list[Box], np.ndarray]) -> tuple[list[Box], np.ndarray]:
+    boxes, mask = found
+    return merge_boxes(complete_boxes(boxes, mask)), mask
+
+
 def detect(rgb: np.ndarray, name: str = "auto") -> tuple[list[Box], np.ndarray, str]:
     if name in ("auto", "ctd"):
         try:
-            return (*tiled(rgb, detect_ctd), "ctd")
+            return (*_finish(tiled(rgb, detect_ctd)), "ctd")
         except Exception as exc:
             if name == "ctd":
                 raise
-            print(f"Détecteur neuronal indisponible ({exc}), détection simplifiée utilisée.")
-    return (*tiled(rgb, detect_classical), "classical")
+            log.warning("Détecteur neuronal indisponible, détection simplifiée utilisée",
+                        exc_info=exc)
+    return (*_finish(tiled(rgb, detect_classical)), "classical")
 
 
 def reading_order(boxes: list[Box], rtl: bool) -> list[Box]:
