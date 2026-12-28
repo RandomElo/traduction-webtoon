@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mangafr</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:800px;margin:0 auto;padding:12px}
+input,select,button,textarea{font:inherit;padding:8px;box-sizing:border-box}
+input[type=url],input[type=text],input[type=password],textarea{width:100%}
+button{cursor:pointer}
+.card{border:1px solid #8886;border-radius:8px;padding:12px;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.err{color:#c33}
+.page img{width:100%;display:block}
+#chapters{max-height:240px;overflow:auto}
+</style>
+<h1>mangafr</h1>
+<div id="home">
+  <div class="card">
+    <h2>Ajouter une série</h2>
+    <input id="url" type="url" placeholder="Lien de la page de la série (ou d'un chapitre)">
+    <details><summary>Options avancées</summary>
+      <input id="selector" type="text" placeholder="Sélecteur CSS des liens de chapitres">
+      <input id="imgsel" type="text" placeholder="Sélecteur CSS des images d'un chapitre">
+    </details>
+    <div class="row">
+      <label>Langue <select id="lang"><option value="en">anglais</option>
+        <option value="ja">japonais</option><option value="ko">coréen</option></select></label>
+      <label>Traducteur <select id="translator"><option value="auto">automatique</option>
+        <option value="claude">Claude</option><option value="google">Google (gratuit)</option>
+      </select></label>
+      <button id="search">Chercher les chapitres</button>
+    </div>
+    <div id="preview" hidden>
+      <h3 id="ptitle"></h3>
+      <div id="chapters"></div>
+      <label><input id="confirm" type="checkbox"> Je confirme que la licence de cette œuvre
+        autorise sa traduction.</label>
+      <div class="row"><button id="start">Traduire les chapitres cochés</button></div>
+    </div>
+    <p id="msg" class="err"></p>
+  </div>
+  <h2>Bibliothèque</h2>
+  <div id="library"></div>
+  <details class="card" id="settings" hidden><summary>Réglages</summary>
+    <p>Clé API Anthropic (facultative, pour Claude) : <span id="haskey"></span></p>
+    <div class="row"><input id="key" type="password" autocomplete="off">
+      <button id="savekey">Enregistrer</button></div>
+    <label><input id="lan" type="checkbox"> Autoriser le téléphone (réseau local de confiance
+      uniquement : la connexion n'est pas chiffrée)</label>
+    <p id="phone"></p>
+  </details>
+</div>
+<div id="reader" hidden>
+  <div class="row"><button id="back">← Bibliothèque</button><a id="cbz">Télécharger (CBZ)</a></div>
+  <h2 id="rtitle"></h2>
+  <div id="pages"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+// Les titres viennent de sites web : toujours en textContent, jamais en HTML.
+function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  Object.assign(node, attrs);
+  return node;
+}
+async function api(path, body) {
+  const options = body ? {method: "POST", body: JSON.stringify(body),
+    headers: {"X-Mangafr": "1", "Content-Type": "application/json"}} : {};
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.status);
+  return data;
+}
+const fail = e => { $("msg").textContent = e.message; };
+let preview = null;
+
+$("search").onclick = async () => {
+  $("msg").textContent = "Recherche des chapitres…";
+  $("preview").hidden = true;
+  try {
+    preview = await api("/api/preview", {url: $("url").value, selector: $("selector").value});
+    preview.url = $("url").value;
+    $("ptitle").textContent = `${preview.title} : ${preview.chapters.length} chapitre(s)`;
+    $("chapters").replaceChildren(...preview.chapters.map((c, i) => {
+      const label = el("label");
+      label.append(el("input", "", {type: "checkbox", checked: true, value: i}), " " + c.title);
+      label.style.display = "block";
+      return label;
+    }));
+    $("preview").hidden = false;
+    $("msg").textContent = "";
+  } catch (e) { fail(e); }
+};
+
+$("start").onclick = async () => {
+  const chosen = [...$("chapters").querySelectorAll("input:checked")]
+    .map(box => preview.chapters[box.value]);
+  try {
+    await api("/api/series", {url: preview.url, title: preview.title, chapters: chosen,
+      lang: $("lang").value, translator: $("translator").value,
+      image_selector: $("imgsel").value, confirm: $("confirm").checked});
+    $("preview").hidden = true;
+    $("msg").textContent = "";
+    refresh();
+  } catch (e) { fail(e); }
+};
+
+function card(series, open) {
+  const box = el("div", "", {className: "card"});
+  const done = series.chapters.filter(c => c.status === "done").length;
+  box.append(el("h3", series.title),
+    el("p", `${done}/${series.chapters.length} chapitres traduits` +
+      (series.paused ? " — en pause" : "")));
+  if (series.error) box.append(el("p", series.error, {className: "err"}));
+  const list = el("details", "", {open});
+  list.dataset.id = series.id;
+  list.append(el("summary", "Chapitres"));
+  for (const c of series.chapters) {
+    const row = el("div", "", {className: "row"});
+    const state = {pending: "en attente", running: `${c.done}/${c.pages || "?"} pages`,
+      done: "prêt", failed: "échec"}[c.status];
+    row.append(el("button", c.title, {disabled: !c.done, onclick: () => read(series, c)}),
+      el("span", state));
+    if (c.error) row.append(el("span", c.error, {className: "err"}));
+    list.append(row);
+  }
+  const act = action => api(`/api/series/${series.id}/${action}`, {}).then(refresh, fail);
+  const buttons = el("div", "", {className: "row"});
+  buttons.append(
+    el("button", series.paused ? "Reprendre" : "Pause",
+      {onclick: () => act(series.paused ? "resume" : "pause")}),
+    el("button", "Réessayer les échecs", {onclick: () => act("resume")}),
+    el("button", "Supprimer", {onclick: () =>
+      confirm(`Supprimer « ${series.title} » ?`) && act("delete")}));
+  box.append(list, buttons);
+  return box;
+}
+
+async function refresh() {
+  if (!$("reader").hidden) return;
+  try {
+    const state = await api("/api/state");
+    const open = new Set([...document.querySelectorAll("#library details[open]")]
+      .map(d => d.dataset.id));
+    $("library").replaceChildren(...(state.series.length
+      ? state.series.map(s => card(s, open.has(s.id)))
+      : [el("p", "Aucune série pour l'instant.")]));
+    const s = state.settings;
+    $("settings").hidden = !s.local;
+    $("lan").checked = s.lan;
+    $("haskey").textContent = s.claude ? "Claude est configuré." : "non configurée.";
+    $("phone").textContent = s.phone_url ? "Lien à saisir dans l'application Android : " +
+      s.phone_url : "";
+  } catch (e) { fail(e); }
+}
+
+async function read(series, chapter) {
+  const data = await api(`/api/chapter/${series.id}/${chapter.id}`);
+  $("home").hidden = true;
+  $("reader").hidden = false;
+  $("rtitle").textContent = `${series.title} — ${chapter.title}`;
+  $("cbz").href = `/cbz/${series.id}/${chapter.id}`;
+  $("pages").replaceChildren(...data.pages.map(page => {
+    const box = el("div", "", {className: "page"});
+    const src = `/img/${series.id}/${chapter.id}/${page.n}`;
+    const img = el("img", "", {src, loading: "lazy", alt: `page ${page.n}`});
+    const edit = el("details");
+    edit.append(el("summary", "Corriger cette page"));
+    const areas = page.blocks.map(b => {
+      const area = el("textarea", "", {value: b.text, rows: 2});
+      area.dataset.id = b.id;
+      edit.append(el("small", b.source), area);
+      return area;
+    });
+    edit.append(el("button", "Appliquer", {onclick: async () => {
+      const texts = Object.fromEntries(areas.map(a => [a.dataset.id, a.value]));
+      try {
+        await api(`/api/page/${series.id}/${chapter.id}/${page.n}`, {texts});
+        img.src = `${src}?v=${Date.now()}`;
+      } catch (e) { alert(e.message); }
+    }}));
+    box.append(img, edit);
+    return box;
+  }));
+  scrollTo(0, 0);
+}
+
+$("back").onclick = () => { $("reader").hidden = true; $("home").hidden = false; refresh(); };
+$("savekey").onclick = () => api("/api/settings", {api_key: $("key").value})
+  .then(() => { $("key").value = ""; refresh(); }, fail);
+$("lan").onchange = () => api("/api/settings", {lan: $("lan").checked}).then(refresh, fail);
+refresh();
+setInterval(refresh, 3000);
+</script>
+</html>

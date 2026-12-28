@@ -2,13 +2,28 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from functools import lru_cache
+from pathlib import Path
 
 from PIL import Image, ImageOps
 
 
 class OcrError(Exception):
     pass
+
+
+def use_bundled_tesseract() -> None:
+    """Dans l'application empaquetée, Tesseract est livré avec elle."""
+    root = Path(getattr(sys, "_MEIPASS", "")) / "tesseract"
+    if not getattr(sys, "frozen", False) or not root.is_dir():
+        return
+    import pytesseract
+
+    name = "tesseract.exe" if os.name == "nt" else "tesseract"
+    pytesseract.pytesseract.tesseract_cmd = str(root / name)
+    os.environ["TESSDATA_PREFIX"] = str(root / "tessdata")
 
 
 @lru_cache(maxsize=1)
@@ -42,7 +57,7 @@ def read_text(crop: Image.Image, lang: str, engine: str = "auto") -> str:
     import pytesseract
 
     vertical = lang == "ja" and crop.height > crop.width * 1.2
-    code = {"ja": "jpn_vert" if vertical else "jpn", "en": "eng"}[lang]
+    code = {"ja": "jpn_vert" if vertical else "jpn", "en": "eng", "ko": "kor"}[lang]
     if code not in tesseract_languages():
         raise OcrError(
             f"Tesseract ou ses données « {code} » manquent. Voir le README, section Installation."

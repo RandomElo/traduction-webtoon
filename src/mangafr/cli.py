@@ -24,7 +24,7 @@ def doctor() -> None:
     print("Modèle de détection :", "présent" if detect.model_path().is_file()
           else "sera téléchargé au premier lancement")
     langs = ocr.tesseract_languages()
-    for code in ("jpn", "jpn_vert", "eng"):
+    for code in ("jpn", "jpn_vert", "eng", "kor"):
         print(f"Tesseract {code} :", "ok" if code in langs else "absent")
     print("manga-ocr :", "installé" if ocr.has_manga_ocr() else "non installé")
     print("Claude :", "configuré" if translate.claude_available() else "non configuré")
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("translate", help="traduire un ou plusieurs liens ou fichiers")
     t.add_argument("sources", nargs="+")
     t.add_argument("-o", "--out", type=Path, default=Path("out"))
-    t.add_argument("--source-lang", choices=["ja", "en"], default="ja")
+    t.add_argument("--source-lang", choices=["ja", "en", "ko"], default="ja")
     t.add_argument("--translator", choices=["auto", "claude", "google", "none"], default="auto")
     t.add_argument("--ocr", choices=["auto", "manga-ocr", "tesseract"], default="auto")
     t.add_argument("--detector", choices=["auto", "ctd", "classical"], default="auto")

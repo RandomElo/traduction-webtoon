@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mangafr"
-version = "0.1.0"
+version = "0.2.0"
 description = "Traduit en français une page de manga libre de droits à partir d'un lien"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,7 @@ dev = ["pytest>=8", "ruff>=0.6", "anthropic>=1.0"]
 
 [project.scripts]
 mangafr = "mangafr.cli:main"
+mangafr-app = "mangafr.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mangafr"]
@@ -35,3 +36,4 @@ line-length = 100
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]

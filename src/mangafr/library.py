@@ -1,0 +1,129 @@
+"""Bibliothèque sur disque : series.json par série, un dossier par chapitre et par page."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import threading
+import zipfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+ID_RE = re.compile(r"^[a-z0-9-]{1,80}$")
+
+
+def data_dir() -> Path:
+    if custom := os.environ.get("MANGAFR_HOME"):
+        return Path(custom)
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA", str(Path.home()))) / "mangafr"
+    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "mangafr"
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    os.replace(tmp, path)
+
+
+def series_id(url: str, title: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50]
+    base = base or urlparse(url).netloc.replace(".", "-")[:50] or "serie"
+    return f"{base}-{hashlib.sha1(url.encode()).hexdigest()[:8]}"
+
+
+class Library:
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.RLock()
+
+    def _dir(self, sid: str) -> Path:
+        if not ID_RE.match(sid):
+            raise KeyError(sid)
+        return self.root / "library" / sid
+
+    def get(self, sid: str) -> dict:
+        path = self._dir(sid) / "series.json"
+        with self.lock:
+            if not path.is_file():
+                raise KeyError(sid)
+            return json.loads(path.read_text("utf-8"))
+
+    def list(self) -> list[dict]:
+        with self.lock:
+            paths = sorted((self.root / "library").glob("*/series.json"))
+            return [json.loads(p.read_text("utf-8")) for p in paths]
+
+    def save(self, series: dict) -> None:
+        with self.lock:
+            write_json(self._dir(series["id"]) / "series.json", series)
+
+    def add(self, url: str, title: str, lang: str, translator: str, chapters: list[dict]) -> str:
+        """Ajoute une série, ou de nouveaux chapitres à une série déjà présente."""
+        sid = series_id(url, title)
+        with self.lock:
+            try:
+                series = self.get(sid)
+            except KeyError:
+                series = {"id": sid, "url": url, "title": title, "chapters": []}
+            series.update(lang=lang, translator=translator, paused=False, error="")
+            known = {c["url"] for c in series["chapters"]}
+            for chapter in chapters:
+                if chapter["url"] not in known:
+                    series["chapters"].append({
+                        "id": f"{len(series['chapters']) + 1:04d}",
+                        "title": str(chapter.get("title", ""))[:120],
+                        "url": str(chapter["url"]),
+                        "status": "pending",
+                        "pages": 0,
+                        "done": 0,
+                        "error": "",
+                    })
+            for chapter in series["chapters"]:
+                if chapter["status"] == "failed":
+                    chapter.update(status="pending", error="")
+            self.save(series)
+        return sid
+
+    def update(self, sid: str, cid: str | None = None, **values) -> bool:
+        """Modifie la série (ou un chapitre). False si elle a été supprimée."""
+        with self.lock:
+            try:
+                series = self.get(sid)
+            except KeyError:
+                return False
+            if cid is None:
+                series.update(values)
+            else:
+                next(c for c in series["chapters"] if c["id"] == cid).update(values)
+            self.save(series)
+        return True
+
+    def delete(self, sid: str) -> None:
+        with self.lock:
+            shutil.rmtree(self._dir(sid), ignore_errors=True)
+
+    def chapter_dir(self, sid: str, cid: str) -> Path:
+        if not re.fullmatch(r"\d{4}", cid):
+            raise KeyError(cid)
+        return self._dir(sid) / "chapters" / cid
+
+    def page_dir(self, sid: str, cid: str, number: int) -> Path:
+        return self.chapter_dir(sid, cid) / f"{number:03d}"
+
+    def pages(self, sid: str, cid: str) -> list[int]:
+        """Numéros des pages traduites."""
+        folder = self.chapter_dir(sid, cid)
+        return sorted(int(p.parent.name) for p in folder.glob("*/final.png"))
+
+    def cbz(self, sid: str, cid: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as archive:
+            for n in self.pages(sid, cid):
+                archive.write(self.page_dir(sid, cid, n) / "final.png", f"{n:03d}.png")
+        return buf.getvalue()
