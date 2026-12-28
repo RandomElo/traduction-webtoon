@@ -1,0 +1,97 @@
+"""Garde contre le DNS rebinding : résolution unique, connexion à l'adresse vérifiée."""
+
+import socket
+import threading
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from mangafr import fetch, guard_proxy
+
+PUBLIC = "93.184.215.14"
+
+
+def answer(address):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))]
+
+
+def test_rebinding_is_refused_before_connecting(monkeypatch):
+    replies = iter([PUBLIC, "127.0.0.1"])  # public au contrôle, local à la connexion
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: answer(next(replies)))
+    connected = []
+    monkeypatch.setattr(
+        fetch.httpx.HTTPTransport, "handle_request", lambda self, req: connected.append(req)
+    )
+    with pytest.raises(fetch.FetchError, match="privée"):
+        fetch.load_page("http://rebind.example/")
+    assert not connected
+
+
+def test_transport_connects_to_checked_address(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: answer(PUBLIC))
+    seen = []
+    monkeypatch.setattr(
+        fetch.httpx.HTTPTransport, "handle_request", lambda self, req: seen.append(req)
+    )
+    request = fetch.httpx.Request("GET", "https://site.example/a.png")
+    fetch.PinnedTransport().handle_request(request)
+    assert seen[0].url.host == PUBLIC
+    assert seen[0].headers["host"] == "site.example"
+    assert seen[0].extensions["sni_hostname"] == "site.example"
+
+
+@pytest.mark.parametrize("proxy", [None, "http://proxy.example:3128"])
+def test_resolution_failure_is_refused(monkeypatch, proxy):
+    def fail(*args, **kwargs):
+        raise socket.gaierror("introuvable")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    if proxy:
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+    with pytest.raises(fetch.FetchError, match="introuvable"):
+        fetch.check_url("https://nowhere.example/")
+
+
+class Hello(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def local_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Hello))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+
+
+def talk(proxy: str, payload: bytes) -> bytes:
+    host, port = proxy.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as conn:
+        conn.sendall(payload)
+        data = b""
+        while chunk := conn.recv(4096):
+            data += chunk
+    return data
+
+
+def test_guard_proxy_refuses_loopback(local_server):
+    with guard_proxy.running() as proxy:
+        get = f"GET http://127.0.0.1:{local_server}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+        assert b"403" in talk(proxy, get).split(b"\r\n")[0]
+        connect = f"CONNECT localhost:{local_server} HTTP/1.1\r\n\r\n".encode()
+        assert b"403" in talk(proxy, connect).split(b"\r\n")[0]
+
+
+def test_guard_proxy_forwards_when_validation_allows(monkeypatch, local_server):
+    monkeypatch.setattr(guard_proxy, "resolve_public", lambda host, port=None: "127.0.0.1")
+    with guard_proxy.running() as proxy:
+        get = f"GET http://allowed.example:{local_server}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+        assert talk(proxy, get).endswith(b"ok")

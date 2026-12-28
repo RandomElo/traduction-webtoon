@@ -18,11 +18,14 @@ jobs:
             name: mangafr-windows
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - run: pip install ".[claude]" pyinstaller
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --no-deps .
       - name: Tesseract (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
@@ -43,6 +46,14 @@ jobs:
           for lang in eng jpn jpn_vert kor osd; do
             curl -sSfL -o bundle/tessdata/$lang.traineddata $base/$lang.traineddata
           done
+          cat > bundle/tessdata/SHA256SUMS <<'SUMS'
+          7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  eng.traineddata
+          1f5de9236d2e85f5fdf4b3c500f2d4926f8d9449f28f5394472d9e8d83b91b4d  jpn.traineddata
+          bf1e2640954691797e2dc14f38533e601b59ee37958698ae0f0b81dc6f09c71b  jpn_vert.traineddata
+          6b85e11d9bbf07863b97b3523b1b112844c43e713df8b66418a081fd1060b3b2  kor.traineddata
+          9cf5d576fcc47564f11265841e5ca839001e7e6f38ff7f7aacf46d15a96b00ff  osd.traineddata
+          SUMS
+          (cd bundle/tessdata && sha256sum -c SHA256SUMS && rm SHA256SUMS)
       - name: Construire
         shell: bash
         run: |
@@ -66,7 +77,7 @@ jobs:
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then 7z a ../${{ matrix.name }}.zip mangafr
           else tar czf ../${{ matrix.name }}.tar.gz mangafr; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.name }}
           path: |
@@ -76,17 +87,19 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         with:
           gradle-version: "8.10.2"
       - run: gradle -p android assembleDebug --no-daemon
       - run: cp android/app/build/outputs/apk/debug/app-debug.apk mangafr-android.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mangafr-android
           path: mangafr-android.apk
@@ -98,7 +111,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           merge-multiple: true
       - env:
