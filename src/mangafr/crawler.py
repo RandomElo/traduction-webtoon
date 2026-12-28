@@ -25,6 +25,7 @@ MAX_LIST_PAGES = 50
 MAX_CHAPTERS = 2000
 MAX_IMAGES = 300
 MIN_WIDTH = 400
+MIN_HEIGHT = 60  # en dessous : un filet ou une signature, pas une page
 PROTECTED = (403, 429, 503)  # le site refuse le simple téléchargement
 FEW_PAGES = 3  # en dessous, on retente avec le navigateur
 
@@ -231,7 +232,7 @@ def _download(fetcher, links, referer, url, selector):
             if exc.status in (401, 402, 403):
                 raise FetchError(f"Chapitre non accessible librement : {url}") from exc
             continue
-        if selector or image.width >= MIN_WIDTH:
+        if selector or (image.width >= MIN_WIDTH and image.height >= MIN_HEIGHT):
             pages.append((img_url, image))
     if pages and not selector:
         # Les pages d'un chapitre ont à peu près la même largeur, pas les publicités.
