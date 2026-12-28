@@ -3,6 +3,8 @@ package fr.mangafr;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -39,20 +41,33 @@ public class MainActivity extends Activity {
 
     private void showPairing(String error) {
         web = null;
+        getWindow().getDecorView().setBackgroundColor(Color.rgb(242, 238, 228));
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (24 * getResources().getDisplayMetrics().density);
         box.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this);
+        title.setText("Traduction Webtoon");
+        title.setTextSize(40);
+        title.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
+        title.setPadding(0, 0, 0, pad);
+        title.setTextColor(Color.rgb(23, 21, 19));
+        box.addView(title);
         TextView help = new TextView(this);
+        help.setTextColor(Color.rgb(23, 21, 19));
         help.setText((error == null ? "" : error + "\n\n")
                 + "Sur le PC : ouvrez mangafr, Réglages, cochez « Autoriser le téléphone », "
                 + "puis recopiez ici le lien affiché. Le téléphone doit être sur le même Wi-Fi.");
         EditText input = new EditText(this);
+        input.setTextColor(Color.rgb(23, 21, 19));
+        input.setHintTextColor(Color.rgb(109, 103, 94));
         input.setHint("http://192.168.x.x:8737/?token=…");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setText(prefs.getString("link", ""));
         Button connect = new Button(this);
         connect.setText("Se connecter");
+        connect.setBackgroundColor(Color.rgb(217, 56, 30));
+        connect.setTextColor(Color.WHITE);
         connect.setOnClickListener(view -> {
             String link = input.getText().toString().trim();
             Uri uri = Uri.parse(link);
@@ -115,15 +130,11 @@ public class MainActivity extends Activity {
             super.onBackPressed();
             return;
         }
-        // Retour : du lecteur vers la bibliothèque, puis quitte.
-        web.evaluateJavascript(
-                "(function(){var r=document.getElementById('reader');"
-                        + "if(r&&!r.hidden){document.getElementById('back').click();return true}"
-                        + "return false})()",
-                handled -> {
-                    if (!"true".equals(handled)) {
-                        finish();
-                    }
-                });
+        // Chaque écran de l'application a sa propre adresse : retour = écran précédent.
+        if (web.canGoBack()) {
+            web.goBack();
+        } else {
+            finish();
+        }
     }
 }

@@ -13,6 +13,8 @@ import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
 
+from PIL import Image
+
 ID_RE = re.compile(r"^[a-z0-9-]{1,80}$")
 
 
@@ -120,6 +122,20 @@ class Library:
         """Numéros des pages traduites."""
         folder = self.chapter_dir(sid, cid)
         return sorted(int(p.parent.name) for p in folder.glob("*/final.png"))
+
+    def cover(self, sid: str) -> bytes:
+        """Vignette tirée de la première page traduite."""
+        path = self._dir(sid) / "cover.jpg"
+        if path.is_file():
+            return path.read_bytes()
+        for chapter in self.get(sid)["chapters"]:
+            if pages := self.pages(sid, chapter["id"]):
+                with Image.open(self.page_dir(sid, chapter["id"], pages[0]) / "final.png") as img:
+                    top = img.crop((0, 0, img.width, min(img.height, img.width * 3 // 2)))
+                    top.thumbnail((440, 660))
+                    top.convert("RGB").save(path, "JPEG", quality=85)
+                return path.read_bytes()
+        raise KeyError(sid)
 
     def cbz(self, sid: str, cid: str) -> bytes:
         buf = io.BytesIO()

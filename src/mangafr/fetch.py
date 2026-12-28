@@ -77,7 +77,7 @@ def _get(client, url: str, allow_private: bool, referer: str | None = None):
 def decode_image(data: bytes) -> Image.Image:
     try:
         img = Image.open(io.BytesIO(data))
-        if img.format not in ("PNG", "JPEG", "WEBP", "GIF"):
+        if img.format not in ("PNG", "JPEG", "WEBP", "GIF", "AVIF"):
             raise FetchError(f"Format d'image non pris en charge : {img.format}")
         if img.width * img.height > MAX_PIXELS:
             raise FetchError("Image trop grande")

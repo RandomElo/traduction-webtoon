@@ -6,9 +6,27 @@ import argparse
 import sys
 import webbrowser
 
+from .browser import launch
 from .library import data_dir
 from .ocr import tesseract_languages, use_bundled_tesseract
 from .server import App
+
+
+def check_browser() -> int:
+    """Démarre réellement le navigateur et les bibliothèques de traduction hors ligne."""
+    import ctranslate2
+    import sentencepiece
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = launch(playwright)
+        page = browser.new_page()
+        page.set_content("<script>document.write(6 * 7)</script>")
+        ok = "42" in page.content()
+        browser.close()
+    print(f"Navigateur : {'ok' if ok else 'échec'} ; CTranslate2 {ctranslate2.__version__},"
+          f" SentencePiece {sentencepiece.__version__}")
+    return 0 if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -16,8 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8737)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--check", action="store_true", help="vérifie l'installation et quitte")
+    parser.add_argument("--check-browser", action="store_true", help="vérifie le navigateur")
     args = parser.parse_args(argv)
     use_bundled_tesseract()
+    if args.check_browser:
+        return check_browser()
     if args.check:
         missing = {"eng", "jpn", "jpn_vert", "kor"} - set(tesseract_languages())
         print("Tesseract : " + (f"manque {sorted(missing)}" if missing else "ok"))

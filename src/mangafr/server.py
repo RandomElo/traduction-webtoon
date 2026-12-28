@@ -10,21 +10,31 @@ import secrets
 import socket
 import threading
 import time
+from functools import partial
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from PIL import Image
+
+from . import browser
 from .crawler import Fetcher, find_series
 from .fetch import FetchError
 from .jobs import Worker
 from .library import Library, write_json
 from .models import Page
 from .pipeline import render
-from .translate import claude_available
+from .translate import claude_available, ollama_model
 
-WEB = Path(__file__).parent / "web" / "index.html"
+WEB = Path(__file__).parent / "web"
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/archivo.ttf": ("archivo.ttf", "font/ttf"),
+}
 MAX_BODY = 1024 * 1024
 COOKIE = "mangafr_token"
 
@@ -41,7 +51,8 @@ def lan_ip() -> str | None:
 
 
 class App:
-    def __init__(self, root: Path, port: int = 8737, make_fetcher=Fetcher, detector="auto"):
+    def __init__(self, root: Path, port: int = 8737, make_fetcher=None, detector="auto"):
+        make_fetcher = make_fetcher or partial(Fetcher, profile=root / "browser")
         self.library = Library(root)
         self.make_fetcher = make_fetcher
         self.worker = Worker(self.library, make_fetcher, detector)
@@ -82,12 +93,21 @@ class App:
         return f"http://127.0.0.1:{self.port}/?token={self.config['token']}"
 
     def state(self, local: bool) -> dict:
-        settings = {"claude": claude_available(), "lan": self.config["lan"], "local": local}
+        settings = {
+            "claude": claude_available(),
+            "ollama": ollama_model(),
+            "lan": self.config["lan"],
+            "local": local,
+        }
         if local and self.lan_address:
             settings["phone_url"] = (
                 f"http://{self.lan_address}:{self.port}/?token={self.config['token']}"
             )
-        return {"series": self.library.list(), "settings": settings}
+        return {
+            "series": self.library.list(),
+            "settings": settings,
+            "captcha": browser.waiting_url,
+        }
 
     def close(self) -> None:
         self.worker.stopping.set()
@@ -163,8 +183,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         lib = self.app.library
         try:
-            if path == "/":
-                self._send(200, WEB.read_bytes(), "text/html; charset=utf-8")
+            if path in STATIC:
+                name, ctype = STATIC[path]
+                self._send(200, (WEB / name).read_bytes(), ctype)
+            elif m := re.fullmatch(r"/cover/([a-z0-9-]+)", path):
+                self._send(200, lib.cover(m[1]), "image/jpeg")
             elif path == "/api/state":
                 self._json(self.app.state(self._is_local()))
             elif m := re.fullmatch(r"/api/chapter/([a-z0-9-]+)/(\d{4})", path):
@@ -175,7 +198,9 @@ class Handler(BaseHTTPRequestHandler):
                         {"id": b.id, "source": b.source_text, "text": b.translation}
                         for b in page.blocks
                     ]
-                    pages.append({"n": n, "blocks": blocks})
+                    with Image.open(lib.page_dir(*m.groups(), n) / "final.png") as img:
+                        width, height = img.size
+                    pages.append({"n": n, "w": width, "h": height, "blocks": blocks})
                 self._json({"pages": pages})
             elif m := re.fullmatch(r"/img/([a-z0-9-]+)/(\d{4})/(\d{1,3})", path):
                 sid, cid, n = m.groups()
@@ -216,7 +241,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/preview":
             fetcher = app.make_fetcher()
             try:
-                title, chapters = find_series(fetcher, data["url"], data.get("selector") or None)
+                title, chapters = find_series(
+                    fetcher, data["url"], data.get("selector") or None, bool(data.get("browser"))
+                )
             finally:
                 fetcher.close()
             return {"title": title, "chapters": [vars(c) for c in chapters]}
@@ -225,12 +252,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise FetchError("Confirmez que la licence autorise la traduction")
             if data["lang"] not in ("ja", "en", "ko"):
                 raise ValueError("lang")
-            if data["translator"] not in ("auto", "claude", "google"):
+            if data["translator"] not in ("auto", "claude", "ollama", "local", "google"):
                 raise ValueError("translator")
             sid = lib.add(
                 data["url"], str(data["title"]), data["lang"], data["translator"], data["chapters"]
             )
-            lib.update(sid, image_selector=str(data.get("image_selector") or "") or None)
+            lib.update(
+                sid,
+                image_selector=str(data.get("image_selector") or "") or None,
+                browser=bool(data.get("browser")),
+            )
             app.worker.wake.set()
             return {"id": sid}
         if m := re.fullmatch(r"/api/series/([a-z0-9-]+)/(pause|resume|delete)", path):

@@ -6,7 +6,7 @@ import httpx
 import pytest
 from test_mangafr import make_page, png
 
-from mangafr import jobs, pipeline
+from mangafr import browser, jobs, pipeline
 from mangafr.crawler import Fetcher, chapter_images, find_series
 from mangafr.fetch import FetchError
 from mangafr.server import App
@@ -31,8 +31,14 @@ def site(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
+def no_browser(url, allow_private):
+    raise browser.BrowserError("pas de navigateur")
+
+
 def fetcher():
-    return Fetcher(allow_private=True, delay=0, transport=httpx.MockTransport(site))
+    return Fetcher(
+        allow_private=True, delay=0, transport=httpx.MockTransport(site), render=no_browser
+    )
 
 
 def test_series_chapters_and_images():
@@ -92,6 +98,9 @@ def test_add_series_translate_read_and_correct(app):
         assert [(ch["status"], ch["done"]) for ch in chapters] == [("done", 2)] * 2
         pages = c.get(f"/api/chapter/{sid}/0001").json()["pages"]
         assert pages[0]["blocks"][0]["text"] == "Bonjour"
+        assert c.get(f"/cover/{sid}").content[:2] == b"\xff\xd8"
+        for path in ("/app.css", "/app.js", "/archivo.ttf"):
+            assert c.get(path).status_code == 200
         before = c.get(f"/img/{sid}/0001/1").content
         assert c.post(f"/api/page/{sid}/0001/1", json={"texts": {"1": "Salut"}}).status_code == 200
         assert c.get(f"/img/{sid}/0001/1").content != before

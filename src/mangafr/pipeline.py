@@ -19,7 +19,9 @@ from .typeset import typeset
 def resolve_translator(name: str) -> str:
     if name != "auto":
         return name
-    return "claude" if translate.claude_available() else "google"
+    if translate.claude_available():
+        return "claude"
+    return "ollama" if translate.ollama_model() else "local"
 
 
 def process(
@@ -74,9 +76,14 @@ def process_image(
         else:
             for b in page.blocks:
                 b.source_text = ocr.read_text(image.crop(b.bbox), source_lang, ocr_engine)
-            if page.translator == "google":
+            engines = {
+                "google": translate.translate_google,
+                "ollama": translate.translate_ollama,
+                "local": translate.translate_offline,
+            }
+            if page.translator in engines:
                 try:
-                    translate.translate_google(page.blocks, source_lang)
+                    engines[page.translator](page.blocks, source_lang)
                 except translate.TranslateError as exc:
                     page.save(workdir / "page.json")  # garde le texte lu
                     raise translate.TranslateError(

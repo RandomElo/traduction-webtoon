@@ -24,8 +24,24 @@ où elle s'était arrêtée. Au premier chapitre, le modèle de détection (95 M
 lire sans le PC, téléchargez le CBZ d'un chapitre et ouvrez-le avec un lecteur de BD. L'APK est
 signé avec une clé de test qui change à chaque fabrication : désinstallez avant de mettre à jour.
 
-La recherche de chapitres lit les pages web ordinaires et respecte `robots.txt`. Elle ne sait pas
-lire les sites chargés par JavaScript, et ne contourne ni connexion ni paiement.
+La recherche de chapitres respecte `robots.txt` et ne contourne ni connexion ni paiement.
+
+**Sites en JavaScript** : si rien n'est trouvé, la page est lue avec le navigateur du PC (Edge,
+Chrome ou Chromium). **Captcha** : une fenêtre s'ouvre, vous faites la vérification vous-même,
+puis le téléchargement continue (5 minutes d'attente, sinon la série se met en pause). Rien n'est
+résolu automatiquement, et certains sites refusent un navigateur piloté même après vérification.
+Le profil utilisé est propre à l'application, pas celui de votre Chrome.
+
+### Traducteurs
+
+| Choix | Modèle | Remarque |
+|---|---|---|
+| Ollama | libre, sur votre PC (ex. `ollama pull qwen3:8b`) | le meilleur choix libre |
+| Hors ligne | libre (Argos / OPUS-MT), téléchargé au premier usage | qualité modeste, japonais et coréen passent par l'anglais |
+| Claude | payant, clé API | lit aussi l'image |
+| Google | gratuit, non officiel | bloque après quelques requêtes |
+
+« Automatique » prend Claude s'il y a une clé, sinon Ollama, sinon le modèle hors ligne.
 
 Données : `%APPDATA%\mangafr` (Windows) ou `~/.local/share/mangafr` (Linux).
 
@@ -44,6 +60,8 @@ Ensuite, choisissez un moteur :
 | Moteur | Lecture du texte | Traduction | Ce qu'il faut |
 |---|---|---|---|
 | `claude` (recommandé) | Claude (vision) | Claude, avec le contexte de la page | une clé API Anthropic (payant) |
+| `ollama` | Tesseract ou manga-ocr | modèle libre sur votre PC | [Ollama](https://ollama.com) |
+| `local` | Tesseract ou manga-ocr | Argos / OPUS-MT, hors ligne | rien |
 | `google` | Tesseract ou manga-ocr | Google Traduction (accès non officiel) | rien à payer |
 
 - **Claude** : `export ANTHROPIC_API_KEY=...` (PowerShell : `$env:ANTHROPIC_API_KEY="..."`).
@@ -109,6 +127,6 @@ pytest
 ruff check .
 ```
 
-Police Comic Neue sous licence SIL OFL (`src/mangafr/fonts/OFL.txt`). Le modèle de détection
+Polices Comic Neue et Archivo sous licence SIL OFL (textes joints). Le modèle de détection
 [comic-text-detector](https://github.com/dmMaze/comic-text-detector) est téléchargé depuis les
 publications de `zyddnys/manga-image-translator` et n'est pas redistribué ici.

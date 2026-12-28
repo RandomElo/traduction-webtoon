@@ -203,3 +203,21 @@ def test_long_webtoon_strip_is_tiled():
     boxes, mask, _ = detect(np.array(strip), "classical")
     assert len(boxes) == 3
     assert mask.shape == (6000, 900)
+
+
+def test_text_box_larger_than_bubble_does_not_leak():
+    page = Image.new("RGB", (900, 1200), (215, 215, 215))  # fond clair autour de la bulle
+    ImageDraw.Draw(page).ellipse(BUBBLES[0], fill="white", outline="black", width=5)
+    gray = np.array(page.convert("L"))
+    region = bubble_region(gray, [95, 130, 365, 350])  # les coins dépassent de l'ellipse
+    assert region is not None and region[240, 230] and not region[90, 90]
+    assert region.sum() // 255 < 80_000
+
+
+def test_letter_touching_the_outline_is_still_inside_the_bubble():
+    page = Image.new("RGB", (900, 1200), (150, 150, 150))
+    d = ImageDraw.Draw(page)
+    d.ellipse(BUBBLES[0], fill="white", outline="black", width=4)
+    d.rectangle((84, 232, 110, 250), fill="black")  # « lettre » collée au bord gauche
+    region = bubble_region(np.array(page.convert("L")), [130, 200, 330, 280])
+    assert region[240, 95] and region[240, 230] and not region[30, 30]
