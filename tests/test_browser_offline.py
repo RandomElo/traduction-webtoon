@@ -112,3 +112,8 @@ def test_captcha_waits_for_the_human(site, tmp_path, monkeypatch):
         site + "/captcha.html", on_challenge=lambda page: page.click("button"), **options
     )
     assert "Chapitre 1" in html[-1]
+
+
+def test_capitals_are_normalised_before_offline_translation():
+    assert offline.sentence_case("WAIT! I AM HERE.") == "Wait! I am here."
+    assert offline.sentence_case("Paris is nice") == "Paris is nice"

@@ -1,0 +1,33 @@
+name: essai sur un site
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Page d'une série libre de droits
+        required: true
+        default: https://www.peppercarrot.com/en/webcomics/peppercarrot.html
+      lang:
+        description: Langue d'origine (en, ja, ko)
+        required: true
+        default: en
+permissions:
+  contents: read
+jobs:
+  essai:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-jpn tesseract-ocr-jpn-vert tesseract-ocr-kor
+      - run: pip install .
+      - env:
+          URL: ${{ inputs.url }}
+          SOURCE_LANG: ${{ inputs.lang }}
+        run: python tools/try_site.py "$URL" --lang "$SOURCE_LANG"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: essai
+          path: essai/
