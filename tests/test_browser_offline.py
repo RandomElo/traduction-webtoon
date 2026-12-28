@@ -42,6 +42,7 @@ def site(tmp_path):
     server.shutdown()
 
 
+@pytest.mark.browser
 def test_javascript_site(site):
     fetcher = Fetcher(allow_private=True, delay=0)
     try:
@@ -97,6 +98,7 @@ CAPTCHA = """<meta charset="utf-8"><title>Just a moment...</title>
   document.body.innerHTML = '<a href="/chapter-1.html">Chapitre 1</a>' }</script>"""
 
 
+@pytest.mark.browser
 def test_captcha_waits_for_the_human(site, tmp_path, monkeypatch):
     (tmp_path / "captcha.html").write_text(CAPTCHA, "utf-8")
     monkeypatch.setattr(browser, "AUTO_WAIT", 1)
@@ -114,6 +116,96 @@ def test_captcha_waits_for_the_human(site, tmp_path, monkeypatch):
     assert "Chapitre 1" in html[-1]
 
 
+class FakePage:
+    def __init__(self, title="Série", challenge=False, broken=False, closed=False):
+        self._title, self._challenge, self._broken, self._closed = title, challenge, broken, closed
+
+    def title(self):
+        if self._broken:
+            raise RuntimeError("navigation en cours")
+        return self._title
+
+    def evaluate(self, script):
+        return self._challenge
+
+    def is_closed(self):
+        return self._closed
+
+
+@pytest.mark.parametrize("title", [
+    "Just a moment...", "Attention Required! | Cloudflare", "Verify you are human",
+    "Are you a robot?", "Un instant…", "Vérification de sécurité", "CAPTCHA",
+])
+def test_challenge_detected_from_title(title):
+    assert browser._is_challenge(FakePage(title=title))
+
+
+def test_challenge_detected_from_widget_on_a_nearly_empty_page():
+    assert browser._is_challenge(FakePage(challenge=True))
+
+
+def test_normal_page_is_not_a_challenge():
+    assert not browser._is_challenge(FakePage(title="Chapitre 3 - Ma série"))
+
+
+def test_page_changing_under_us_counts_as_a_challenge_unless_closed():
+    assert browser._is_challenge(FakePage(broken=True))
+    with pytest.raises(RuntimeError):
+        browser._is_challenge(FakePage(broken=True, closed=True))
+
+
+def test_passes_gives_up_after_the_delay():
+    class Page(FakePage):
+        def wait_for_timeout(self, ms):
+            pass
+
+    assert browser._passes(Page(), 1)
+    assert not browser._passes(Page(title="Just a moment"), 0)
+
+
 def test_capitals_are_normalised_before_offline_translation():
     assert offline.sentence_case("WAIT! I AM HERE.") == "Wait! I am here."
     assert offline.sentence_case("Paris is nice") == "Paris is nice"
+
+
+def test_waiting_state_is_set_only_while_waiting_and_read_by_the_server():
+    assert browser.waiting.url is None
+    with pytest.raises(RuntimeError), browser.waiting.waiting_for("https://example.org/c"):
+        assert browser.waiting.url == "https://example.org/c"
+        raise RuntimeError("fenêtre fermée")
+    assert browser.waiting.url is None  # remis à zéro même après une erreur
+
+
+def test_render_splits_headless_then_visible(monkeypatch):
+    pytest.importorskip("playwright")
+    from contextlib import contextmanager
+
+    @contextmanager
+    def no_guard(allow_private):
+        yield None
+
+    steps = []
+    monkeypatch.setattr(browser, "check_url", lambda *a: None)
+    monkeypatch.setattr(browser, "_guard_proxy", no_guard)
+    monkeypatch.setattr(browser, "_try_headless", lambda *a: steps.append("headless"))
+    monkeypatch.setattr(
+        browser, "_solve_visible", lambda *a: steps.append("visible") or ["<html>"]
+    )
+    monkeypatch.setattr(browser.config, "has_display", lambda: True)
+
+    class FakePlaywright:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    from playwright import sync_api
+
+    monkeypatch.setattr(sync_api, "sync_playwright", FakePlaywright)
+    assert browser.render("https://example.org/") == (["<html>"], {})
+    assert steps == ["headless", "visible"]
+    monkeypatch.setattr(browser.config, "has_display", lambda: False)
+    with pytest.raises(browser.CaptchaError, match="aucun écran"):
+        browser.render("https://example.org/")
+    assert browser.render("https://example.org/", show=False)[0] == ["<html>"]

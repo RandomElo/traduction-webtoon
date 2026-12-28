@@ -2,6 +2,7 @@
 
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -223,16 +224,140 @@ def test_letter_touching_the_outline_is_still_inside_the_bubble():
     assert region[240, 95] and region[240, 230] and not region[30, 30]
 
 
-def test_defects_seen_on_real_pages():
-    from mangafr.detect import complete_boxes, merge_boxes
-    from mangafr.offline import sentence_case
-    from mangafr.pipeline import has_words
+@pytest.mark.parametrize("text", ["eee", "...", "U\\4...", "", "7", "a", "!!"])
+def test_has_words_rejects_noise(text):
+    assert not pipeline.has_words(text)
 
-    assert not has_words("eee") and not has_words("...") and not has_words("U\\4...")
-    assert has_words("NO.") and has_words("明日に?")
-    assert sentence_case("IF YoU LOVED ME.") == "If you loved me."
+
+@pytest.mark.parametrize("text", ["NO.", "明日に?", "Hi", "ab"])
+def test_has_words_accepts_real_text(text):
+    assert pipeline.has_words(text)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("IF YoU LOVED ME.", "If you loved me."),
+    ("", ""),
+])
+def test_sentence_case(text, expected):
+    from mangafr.offline import sentence_case
+
+    assert sentence_case(text) == expected
+
+
+def test_merge_boxes_absorbs_a_box_inside_another():
+    from mangafr.detect import merge_boxes
+
     assert merge_boxes([[0, 0, 200, 180], [30, 0, 170, 60]]) == [[0, 0, 200, 180]]
+
+
+def test_merge_boxes_keeps_distant_boxes():
+    from mangafr.detect import merge_boxes
+
+    far = [[0, 0, 50, 50], [500, 500, 550, 550]]
+    assert sorted(merge_boxes(far)) == far
+
+
+def test_complete_boxes_grows_to_the_whole_text_line():
+    from mangafr.detect import complete_boxes
+
     mask = np.zeros((600, 900), np.uint8)
     mask[100:120, 100:300] = 255  # une ligne de texte
     [box] = complete_boxes([[140, 100, 300, 120]], mask)
     assert box[0] <= 105 and box[2] >= 295
+
+
+def test_page_without_bubble_gives_no_block():
+    blank = np.full((800, 600, 3), 255, np.uint8)
+    boxes, mask, used = detect(blank, "classical")
+    assert boxes == [] and not mask.any() and used == "classical"
+
+
+def test_typeset_without_block_returns_identical_pixels():
+    page = make_page()
+    out = typeset(page, [], {})
+    assert out is not page and out.size == page.size
+    assert np.array_equal(np.array(out), np.array(page))
+
+
+def test_typeset_skips_blocks_without_translation():
+    page = make_page()
+    blocks = [Block(1, [100, 100, 300, 300], translation="  "),
+              Block(2, [500, 500, 700, 700], translation="Salut", skip=True)]
+    assert np.array_equal(np.array(typeset(page, blocks, {1: None, 2: None})), np.array(page))
+
+
+def test_tiny_image_goes_through_detection_and_typesetting():
+    tiny = Image.new("RGB", (8, 8), "white")
+    boxes, mask, _ = detect(np.array(tiny), "classical")
+    assert boxes == [] and mask.shape == (8, 8)
+    assert typeset(tiny, [], {}).size == (8, 8)
+    block = Block(1, [0, 0, 8, 8], translation="Bonjour tout le monde")
+    assert typeset(tiny, [block], {1: None}).size == (8, 8)  # ne plante pas, même sans place
+
+
+def test_rgba_page_is_accepted_by_process_image(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline.ocr, "read_text", lambda *a: "HELLO")
+    monkeypatch.setattr(pipeline.translate, "translate_google",
+                        lambda blocks, lang: [setattr(b, "translation", "Salut") for b in blocks])
+    page = pipeline.process_image(make_page().convert("RGBA"), "x", tmp_path / "w",
+                                  detector="classical", translator="google")
+    assert page.width == 900 and (tmp_path / "w" / "final.png").is_file()
+
+
+def test_ollama_malformed_json_is_a_transient_translate_error():
+    for content in ("pas du json", "[1, 2]", '{"translations": "non"}',
+                    '{"translations": [{"id": "x", "french": "a"}]}', "{}"):
+        def handler(request, content=content):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": "qwen3:8b"}]})
+            return httpx.Response(200, json={"message": {"content": content}})
+
+        blocks = [Block(1, [0, 0, 1, 1], source_text="Hi")]
+        with pytest.raises(translate.TranslateError) as info:
+            translate.translate_ollama(blocks, "en", transport=httpx.MockTransport(handler))
+        assert not isinstance(info.value, translate.PermanentTranslateError)
+
+
+def test_ollama_http_error_is_a_translate_error():
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "qwen3:8b"}]})
+        return httpx.Response(500, text="boum")
+
+    blocks = [Block(1, [0, 0, 1, 1], source_text="Hi")]
+    with pytest.raises(translate.TranslateError, match="a échoué"):
+        translate.translate_ollama(blocks, "en", transport=httpx.MockTransport(handler))
+
+
+def test_claude_missing_block_is_a_transient_error():
+    pytest.importorskip("anthropic")
+    one = {"id": 1, "source_text": "やあ", "french": "Salut", "kind": "dialogue"}
+    blocks = [Block(1, [10, 10, 60, 90]), Block(2, [70, 10, 120, 90])]
+    client = fake_client("end_turn", {"blocks": [one]}, {})
+    with pytest.raises(translate.TranslateError, match="oublié les zones \\[2\\]") as info:
+        translate.translate_claude(make_page(), blocks, "ja", client=client)
+    assert not isinstance(info.value, translate.PermanentTranslateError)
+
+    broken = fake_client("end_turn", {"blocks": [{"id": 1}, {"id": 2}]}, {})
+    with pytest.raises(translate.TranslateError, match="illisible"):
+        translate.translate_claude(make_page(), blocks, "ja", client=broken)
+
+
+def test_save_png_atomic_never_leaves_a_half_written_file(tmp_path, monkeypatch):
+    final = tmp_path / "final.png"
+    img = Image.new("RGB", (8, 8), "white")
+    pipeline.save_png_atomic(img, final)
+    assert Image.open(final).size == (8, 8)
+    assert not (tmp_path / "final.png.tmp").exists()
+
+    def broken_save(self, fp, *a, **k):
+        Path(fp).write_bytes(b"\x89PNG trunc")
+        raise OSError("disque plein")
+
+    other = tmp_path / "x" / "final.png"
+    other.parent.mkdir()
+    monkeypatch.setattr(Image.Image, "save", broken_save)
+    with pytest.raises(OSError):
+        pipeline.save_png_atomic(img, other)
+    assert not other.exists()
+    assert list(other.parent.iterdir()) == []

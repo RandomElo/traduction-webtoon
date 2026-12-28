@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from . import browser
-from .fetch import USER_AGENT, FetchError, _get, decode_image
+from .fetch import USER_AGENT, FetchError, _get, decode_image, image_size, make_transport
 from .logs import timed
 
 MAX_LIST_PAGES = 50
@@ -57,7 +57,7 @@ class Fetcher:
         self.client = httpx.Client(
             timeout=httpx.Timeout(30, connect=10),
             headers={"User-Agent": USER_AGENT},
-            transport=transport,
+            transport=make_transport(transport, allow_private),
         )
         self.allow_private = allow_private
         self.delay = delay
@@ -290,12 +290,31 @@ def image_links(soup: BeautifulSoup, base_url: str, selector: str | None) -> lis
     return list(links)[:MAX_IMAGES]
 
 
+class LazyImage:
+    """Image téléchargée mais pas encore décodée : on ne garde que ses octets et sa taille.
+
+    L'appel décode l'image (une seule fois, les octets sont libérés) ; sans octets, elle est
+    d'abord téléchargée."""
+
+    def __init__(self, data: bytes | None = None, size: tuple[int, int] = (0, 0), fetch=None):
+        self._data, self._fetch = data, fetch
+        self.width, self.height = size
+
+    def __call__(self) -> Image.Image:
+        data, self._data = self._data, None
+        if data is None:
+            if self._fetch is None:
+                raise FetchError("Image déjà utilisée")
+            data = self._fetch()
+        return decode_image(data)
+
+
 def _download(fetcher, links, referer, url, selector):
-    pages: list[tuple[str, Image.Image]] = []
+    pages: list[tuple[str, LazyImage]] = []
     for link in links:
         try:
             img_data, _, img_url = fetcher.get(link, referer=referer)
-            image = decode_image(img_data)
+            image = LazyImage(img_data, image_size(img_data))
         except FetchError as exc:
             log.debug("Image ignorée %s : %s", link, exc)
             if exc.status in (401, 402, 403):
@@ -333,8 +352,10 @@ def _only_pages(pages):
 def chapter_images(
     fetcher: Fetcher, url: str, selector: str | None = None, use_browser: bool = False
 ):
-    """Images d'un chapitre, dans l'ordre de la page : liste de (adresse, image)."""
-    pages: list[tuple[str, Image.Image]] = []
+    """Images d'un chapitre, dans l'ordre de la page : liste de (adresse, LazyImage).
+
+    Chaque image se décode à l'appel, au moment de la traiter."""
+    pages: list[tuple[str, LazyImage]] = []
     if not use_browser:
         try:
             data, ctype, final = fetcher.get(url)
@@ -344,7 +365,7 @@ def chapter_images(
             log.info("Le site refuse le téléchargement simple (HTTP %s)", exc.status)
         else:
             if "html" not in ctype:
-                return [(final, decode_image(data))]
+                return [(final, LazyImage(data, image_size(data)))]
             links = image_links(BeautifulSoup(data, "html.parser"), final, selector)
             pages = _download(fetcher, links, final, url, selector)
     if len(pages) < FEW_PAGES:
@@ -366,3 +387,11 @@ def chapter_images(
         raise FetchError(f"Aucune page de manga trouvée : {url}")
     log.info("%d page(s) trouvée(s) : %s", len(pages), url)
     return pages
+
+
+def stored_images(fetcher: Fetcher, url: str, links: list[str]) -> list[tuple[str, LazyImage]]:
+    """Pages d'un chapitre déjà repérées : chaque image n'est téléchargée que si on l'appelle."""
+    def lazy(link: str) -> LazyImage:
+        return LazyImage(fetch=lambda: fetcher.get(link, referer=url)[0])
+
+    return [(link, lazy(link)) for link in links]

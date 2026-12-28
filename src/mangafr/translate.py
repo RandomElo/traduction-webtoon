@@ -5,13 +5,15 @@ from __future__ import annotations
 import base64
 import io
 import json
-import os
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 from PIL import Image, ImageDraw
 
-from . import offline
+from . import config, offline
 from .models import Block
 
 DEFAULT_MODEL = "claude-opus-5-6"
@@ -58,14 +60,19 @@ class TranslateError(Exception):
     pass
 
 
-def claude_available() -> bool:
+class PermanentTranslateError(TranslateError):
+    """Échec définitif (clé refusée, moteur absent) : inutile de réessayer."""
+
+
+def claude_available(api_key: str = "") -> bool:
+    """Claude est utilisable : clé saisie dans l'application, variable d'environnement ou profil."""
     from importlib.util import find_spec
 
     if find_spec("anthropic") is None:
         return False
     return bool(
-        os.environ.get("ANTHROPIC_API_KEY")
-        or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+        api_key
+        or config.anthropic_credentials()
         or (Path.home() / ".config" / "anthropic").is_dir()
     )
 
@@ -91,8 +98,16 @@ def annotate(page: Image.Image, blocks: list[Block]) -> Image.Image:
     return img
 
 
-def translate_claude(page: Image.Image, blocks: list[Block], lang: str, client=None) -> None:
-    """Une requête par page : OCR et traduction avec le contexte du dessin."""
+def translate_claude(
+    page: Image.Image,
+    blocks: list[Block],
+    lang: str,
+    client: Any = None,
+    api_key: str = "",
+) -> None:
+    """Une requête par page : OCR et traduction avec le contexte du dessin.
+
+    api_key : clé saisie dans l'application ; à défaut, le SDK lit ANTHROPIC_API_KEY."""
     import anthropic
 
     content = [_image_block(annotate(page, blocks), 1568)]
@@ -105,7 +120,7 @@ def translate_claude(page: Image.Image, blocks: list[Block], lang: str, client=N
         content.append(_image_block(crop, 800))
     content.append({"type": "text", "text": PROMPT.format(lang=LANG_NAMES[lang])})
 
-    model = os.environ.get("MANGAFR_CLAUDE_MODEL", DEFAULT_MODEL)
+    model = config.claude_model(DEFAULT_MODEL)
     params = {
         "model": model,
         "max_tokens": 32000,
@@ -119,11 +134,11 @@ def translate_claude(page: Image.Image, blocks: list[Block], lang: str, client=N
         params["output_config"]["effort"] = "medium"
 
     try:
-        client = client or anthropic.Anthropic()
+        client = client or anthropic.Anthropic(api_key=api_key or None)
         with client.beta.messages.stream(**params) as stream:
             response = stream.get_final_message()
     except anthropic.AuthenticationError as exc:
-        raise TranslateError("Clé Anthropic refusée (ANTHROPIC_API_KEY)") from exc
+        raise PermanentTranslateError("Clé Anthropic refusée (ANTHROPIC_API_KEY)") from exc
     except anthropic.RateLimitError as exc:
         raise TranslateError("Limite de débit Anthropic atteinte, réessayez plus tard") from exc
     except anthropic.APIStatusError as exc:
@@ -136,10 +151,16 @@ def translate_claude(page: Image.Image, blocks: list[Block], lang: str, client=N
     if response.stop_reason != "end_turn":
         raise TranslateError(f"Claude n'a pas terminé la traduction ({response.stop_reason})")
     text = "".join(c.text for c in response.content if c.type == "text")
-    results = {r["id"]: r for r in json.loads(text)["blocks"]}
-    for b in blocks:
-        if r := results.get(b.id):
+    try:
+        results = {int(r["id"]): r for r in json.loads(text)["blocks"]}
+        missing = [b.id for b in blocks if b.id not in results]
+        if missing:
+            raise TranslateError(f"Claude a oublié les zones {missing}")
+        for b in blocks:
+            r = results[b.id]
             b.source_text, b.translation, b.kind = r["source_text"], r["french"], r["kind"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise TranslateError(f"Réponse de Claude illisible : {exc!r}") from exc
 
 
 def _google(client: httpx.Client, text: str, lang: str) -> str:
@@ -194,7 +215,7 @@ OLLAMA_SCHEMA = {
 
 
 def _ollama_url() -> str:
-    host = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+    host = config.ollama_host()
     host = host.replace("0.0.0.0", "127.0.0.1")
     return (host if "://" in host else f"http://{host}").rstrip("/")
 
@@ -213,13 +234,35 @@ def ollama_model(transport=None) -> str | None:
             names = [m["name"] for m in resp.json()["models"] if "embed" not in m["name"]]
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return None
-    if wanted := os.environ.get("MANGAFR_OLLAMA_MODEL"):
+    if wanted := config.ollama_model_name():
         return wanted
     for prefix in OLLAMA_PREFERRED:
         for name in names:
             if name.startswith(prefix):
                 return name
     return names[0] if names else None
+
+
+PROBE_TTL = 10  # secondes : l'interface interroge l'état toutes les 2,5 s
+_probe_lock = threading.Lock()
+_probe: tuple[float, bool, str | None] | None = None
+
+
+def translator_status(api_key: str = "") -> tuple[bool, str | None]:
+    """(Claude disponible, modèle Ollama) mis en cache quelques secondes."""
+    global _probe
+    with _probe_lock:
+        now = time.monotonic()
+        if _probe is None or now - _probe[0] >= PROBE_TTL:
+            _probe = (now, claude_available(api_key), ollama_model())
+        return _probe[1], _probe[2]
+
+
+def reset_translator_status() -> None:
+    """À appeler quand un réglage change (clé d'API) : la prochaine lecture est fraîche."""
+    global _probe
+    with _probe_lock:
+        _probe = None
 
 
 def translate_ollama(blocks: list[Block], lang: str, transport=None) -> None:
@@ -229,7 +272,7 @@ def translate_ollama(blocks: list[Block], lang: str, transport=None) -> None:
         return
     model = ollama_model(transport)
     if not model:
-        raise TranslateError(
+        raise PermanentTranslateError(
             "Ollama est injoignable ou sans modèle. Installez-le (ollama.com) puis : "
             "ollama pull qwen3:8b"
         )

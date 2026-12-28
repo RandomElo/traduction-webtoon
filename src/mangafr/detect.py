@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import httpx
 import numpy as np
+
+from .config import cache_dir
 
 CTD_URL = (
     "https://github.com/zyddnys/manga-image-translator/releases/download/"
@@ -25,8 +26,7 @@ log = logging.getLogger(__name__)
 
 
 def model_path() -> Path:
-    cache = os.environ.get("MANGAFR_CACHE") or Path.home() / ".cache" / "mangafr"
-    return Path(cache) / "comictextdetector.pt.onnx"
+    return cache_dir() / "comictextdetector.pt.onnx"
 
 
 def fetch_model() -> Path:

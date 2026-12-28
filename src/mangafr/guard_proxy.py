@@ -1,0 +1,112 @@
+"""Petit proxy local qui garde le navigateur hors du réseau local.
+
+Chromium lui confie toutes ses connexions : chaque nom est résolu une seule fois ici, refusé
+s'il pointe vers une adresse non publique (DNS rebinding compris), puis la connexion est faite
+vers l'adresse vérifiée. Seulement la bibliothèque standard.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import select
+import socket
+import socketserver
+import threading
+from collections.abc import Iterator
+from urllib.parse import urlsplit
+
+from .fetch import FetchError, resolve_public
+
+MAX_CONNECTIONS = 64
+MAX_HEAD = 64 * 1024
+IDLE_SECONDS = 60
+DROPPED = (b"proxy-connection", b"connection", b"keep-alive")
+
+
+class _Handler(socketserver.BaseRequestHandler):
+    server: _Server
+
+    def handle(self) -> None:
+        if not self.server.slots.acquire(blocking=False):
+            return self._reply(b"503 Service Unavailable")
+        try:
+            self.request.settimeout(IDLE_SECONDS)
+            self._serve()
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.server.slots.release()
+
+    def _reply(self, status: bytes) -> None:
+        with contextlib.suppress(OSError):
+            self.request.sendall(b"HTTP/1.1 " + status + b"\r\nConnection: close\r\n\r\n")
+
+    def _serve(self) -> None:
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.request.recv(8192)
+            if not chunk or len(head) > MAX_HEAD:
+                return
+            head += chunk
+        head, _, rest = head.partition(b"\r\n\r\n")
+        lines = head.split(b"\r\n")
+        method, target, version = lines[0].decode("latin-1").split(" ", 2)
+        if method == "CONNECT":
+            host, _, port = target.rpartition(":")
+            first = b""
+        else:
+            parts = urlsplit(target)
+            if parts.scheme != "http" or not parts.hostname:
+                return self._reply(b"400 Bad Request")
+            host, port = parts.hostname, str(parts.port or 80)
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            kept = [x for x in lines[1:] if x.split(b":")[0].strip().lower() not in DROPPED]
+            first = b"\r\n".join(
+                [f"{method} {path} {version}".encode("latin-1"), *kept, b"Connection: close"]
+            ) + b"\r\n\r\n" + rest
+        try:
+            upstream = socket.create_connection((resolve_public(host.strip("[]"), int(port)),
+                                                 int(port)), timeout=10)
+        except FetchError:
+            return self._reply(b"403 Forbidden")
+        except OSError:
+            return self._reply(b"502 Bad Gateway")
+        with upstream:
+            if method == "CONNECT":
+                self.request.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            else:
+                upstream.sendall(first)
+            self._pipe(upstream)
+
+    def _pipe(self, upstream: socket.socket) -> None:
+        pair = {self.request: upstream, upstream: self.request}
+        while True:
+            ready, _, _ = select.select(list(pair), [], [], IDLE_SECONDS)
+            if not ready:
+                return
+            for source in ready:
+                data = source.recv(65536)
+                if not data:
+                    return
+                pair[source].sendall(data)
+
+
+class _Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+
+@contextlib.contextmanager
+def running() -> Iterator[str]:
+    """Démarre le proxy le temps du bloc et donne son adresse (http://127.0.0.1:port)."""
+    server = _Server()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -1,6 +1,9 @@
 """Série, file de traduction et serveur, sur un faux site web."""
 
 import json
+import os
+import socket
+import stat
 
 import httpx
 import pytest
@@ -9,9 +12,10 @@ from PIL import Image
 from test_mangafr import make_page, png
 
 from mangafr import browser, jobs, pipeline
+from mangafr import server as server_module
 from mangafr.crawler import Fetcher, _only_pages, chapter_images, find_series, parse_chapters
 from mangafr.fetch import FetchError
-from mangafr.server import App
+from mangafr.server import COOKIE, App, Handler
 
 SERIES = """<html><title>Ma série</title>
 <a href="/s/chapter-2">Chapitre 2</a><a href="/s/chapter-1">Chapitre 1</a>
@@ -159,3 +163,238 @@ def test_a_chapter_link_gives_that_chapter_only():
                 render=no_browser)
     _, chapters = find_series(f, "https://example.org/c/ep03")
     assert [c.url for c in chapters] == ["https://example.org/c/ep03"]
+
+
+def test_lan_off_rotates_token_and_cookie_lasts_30_days(app, monkeypatch):
+    monkeypatch.setattr("mangafr.server.lan_ip", lambda: "127.0.0.2")
+    headers = {"X-Mangafr": "1"}
+    with client(app, headers=headers) as c:
+        old = app.config["token"]
+        cookie = c.get(f"/?token={old}").headers["set-cookie"]
+        assert "Max-Age=2592000" in cookie
+        assert c.post("/api/settings", json={"lan": True}).status_code == 200
+        assert app.lan_address == "127.0.0.2"
+        assert app.config["token"] == old
+        reply = c.post("/api/settings", json={"lan": False})
+        assert reply.status_code == 200
+        new = app.config["token"]
+        assert new != old and app.lan_server is None
+        assert f"{COOKIE}={new}" in reply.headers["set-cookie"]
+        assert "Max-Age=2592000" in reply.headers["set-cookie"]
+        assert c.get("/api/state").status_code == 200  # cookie renouvelé par la réponse
+    with client(app) as stale:
+        stale.cookies.set(COOKIE, old)
+        assert stale.get("/api/state").status_code == 401
+
+
+def test_lan_stays_off_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr("mangafr.server.lan_ip", lambda: "127.0.0.2")
+    (tmp_path / "config.json").write_text(
+        json.dumps({"lan": True, "token": "ancien", "api_key": ""}), "utf-8"
+    )
+    restarted = App(tmp_path, port=0, make_fetcher=fetcher, detector="classical")
+    try:
+        assert restarted.lan_server is None and restarted.lan_address is None
+        assert restarted.config["lan"] is False
+        assert restarted.config["token"] != "ancien"
+        assert json.loads((tmp_path / "config.json").read_text("utf-8"))["lan"] is False
+    finally:
+        restarted.close()
+
+
+def test_config_file_is_private_even_with_open_umask(tmp_path, monkeypatch):
+    old = os.umask(0)
+    try:
+        app = App(tmp_path, port=0, make_fetcher=fetcher, detector="classical")
+    finally:
+        os.umask(old)
+    try:
+        if os.name != "nt":
+            assert stat.S_IMODE(app.config_path.stat().st_mode) == 0o600
+    finally:
+        app.close()
+
+
+def test_security_headers_and_silent_socket_closed(app, monkeypatch):
+    with client(app) as c:
+        r = c.get("/api/state")
+        assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+        assert r.headers["x-frame-options"] == "DENY"
+    monkeypatch.setattr(Handler, "timeout", 1)
+    with socket.create_connection(("127.0.0.1", app.port)) as s:
+        s.settimeout(5)
+        assert s.recv(1) == b""  # le serveur ferme la connexion muette
+
+
+# Cas d'erreur de l'API : un test par cas.
+POST = {"X-Mangafr": "1"}
+
+
+@pytest.fixture
+def api(app):
+    """Client connecté (cookie posé) qui envoie l'en-tête des requêtes POST."""
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        yield c
+
+
+@pytest.fixture
+def sid(app):
+    return app.library.add("https://example.org/s", "S", "en", "google",
+                           [{"url": "https://example.org/s/chapter-1", "title": "1"}])
+
+
+SERIES_BODY = {"url": "https://example.org/s", "title": "t", "lang": "en",
+               "translator": "google", "chapters": [], "confirm": True}
+
+
+def test_api_chapter_without_pages_is_empty_not_an_error(api, sid):
+    assert api.get(f"/api/chapter/{sid}/0001").json() == {"pages": []}
+
+
+def test_api_unknown_chapter_or_series_is_404_on_read_and_export(api, sid):
+    for path in (f"/api/chapter/{sid}/0009", "/api/chapter/inconnue-1234/0001",
+                 f"/cbz/{sid}/0009", "/cbz/inconnue-1234/0001"):
+        assert api.get(path).status_code == 404, path
+    assert api.get(f"/cbz/{sid}/0001").content[:2] == b"PK"  # chapitre connu, sans page
+
+
+def test_api_unknown_route_is_404(api):
+    assert api.post("/api/nope", json={}).status_code == 404
+    assert api.get("/api/nope").status_code == 404
+
+
+def test_api_unknown_series_is_404(api):
+    assert api.post("/api/series/inconnue-1234/pause", json={}).status_code == 404
+    assert api.get("/cover/inconnue-1234").status_code == 404
+
+
+def test_api_invalid_json_body_is_400(api):
+    assert api.post("/api/preview", content=b"{pas du json").status_code == 400
+
+
+def test_api_json_that_is_not_an_object_is_400(api):
+    assert api.post("/api/preview", json=[1, 2]).status_code == 400
+
+
+def test_api_oversized_body_is_413(api):
+    big = b"x" * (server_module.MAX_BODY + 1)
+    assert api.post("/api/preview", content=big).status_code == 413
+
+
+def test_api_invalid_values_are_400(api):
+    assert api.post("/api/series", json=SERIES_BODY | {"lang": "xx"}).status_code == 400
+    assert api.post("/api/series", json=SERIES_BODY | {"translator": "zz"}).status_code == 400
+
+
+def test_api_missing_fields_answer_400(api):
+    reply = api.post("/api/preview", json={})
+    assert reply.status_code == 400 and "url" in reply.json()["error"]
+    assert api.post("/api/series", json={"confirm": True}).status_code == 400
+    assert api.post("/api/series", json=SERIES_BODY | {"chapters": "x"}).status_code == 400
+    assert api.post("/api/series", json=SERIES_BODY | {"chapters": [1]}).status_code == 400
+    assert api.post("/api/series", json={}).status_code == 400  # licence non confirmée d'abord
+
+
+def test_api_preview_refuses_private_address(app):
+    def strict():
+        return Fetcher(allow_private=False, delay=0, transport=httpx.MockTransport(site),
+                       render=no_browser)
+
+    app.make_fetcher = strict
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        for url in ("http://127.0.0.1/", "http://192.168.1.5/", "http://[::1]/"):
+            reply = c.post("/api/preview", json={"url": url})
+            assert reply.status_code == 400 and "privée" in reply.json()["error"]
+
+
+def test_api_series_with_private_address_is_refused_at_once(app):
+    app.make_fetcher = lambda: Fetcher(
+        allow_private=False, delay=0, transport=httpx.MockTransport(site), render=no_browser)
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        body = SERIES_BODY | {"url": "http://127.0.0.1/s",
+                              "chapters": [{"url": "http://127.0.0.1/s/chapter-1", "title": "1"}]}
+        reply = c.post("/api/series", json=body)
+        assert reply.status_code == 400 and "privée" in reply.json()["error"]
+        # Une adresse publique pour la série mais privée pour un chapitre : refusée aussi.
+        body = SERIES_BODY | {"url": "http://8.8.8.8/s",
+                              "chapters": [{"url": "http://192.168.1.5/c", "title": "1"}]}
+        assert c.post("/api/series", json=body).status_code == 400
+    assert app.library.list() == []
+
+
+def test_api_edit_of_unknown_page_is_404(api, sid):
+    assert api.post(f"/api/page/{sid}/0001/1", json={"texts": {"1": "x"}}).status_code == 404
+
+
+def test_api_edit_of_unknown_block_changes_nothing(app, api, sid):
+    folder = app.library.page_dir(sid, "0001", 1)
+    pipeline.process_image(make_page(), "p1", folder, detector="classical", translator="google")
+    texts = [b["text"] for b in api.get(f"/api/chapter/{sid}/0001").json()["pages"][0]["blocks"]]
+    before = api.get(f"/img/{sid}/0001/1").content
+    assert api.post(f"/api/page/{sid}/0001/1", json={"texts": {"99": "x"}}).status_code == 200
+    assert api.get(f"/img/{sid}/0001/1").content == before
+    after = api.get(f"/api/chapter/{sid}/0001").json()["pages"][0]["blocks"]
+    assert [b["text"] for b in after] == texts
+
+
+def test_api_edit_without_texts_is_400(api, sid):
+    assert api.post(f"/api/page/{sid}/0001/1", json={}).status_code == 400
+    assert api.post(f"/api/page/{sid}/0001/1", json={"texts": "x"}).status_code == 400
+
+
+def test_handler_log_message_survives_a_request_never_received(app):
+    handler = Handler.__new__(Handler)
+    handler.client_address = ("127.0.0.1", 1)
+    handler.log_message("%s", "x")  # ni command ni path : ne doit pas lever
+
+
+def test_api_wrong_token_is_401(app):
+    with client(app, headers=POST) as c:
+        assert c.get("/api/state").status_code == 401
+        assert c.post("/api/series/x/pause", json={}).status_code == 401
+        c.cookies.set(COOKIE, "faux")
+        assert c.get("/api/state").status_code == 401
+        assert c.post("/api/preview", json={"url": "https://example.org/s"}).status_code == 401
+
+
+def test_api_post_without_header_is_refused(app):
+    with client(app) as c:
+        c.get(f"/?token={app.config['token']}")
+        assert c.post("/api/preview", json={"url": "https://example.org/s"}).status_code == 403
+        assert c.post("/api/preview", json={}, headers={"X-Mangafr": "0"}).status_code == 403
+
+
+@pytest.mark.parametrize("path", [
+    "/api/series/..%2f..%2fx/delete", "/api/series/%2e%2e/pause",
+    "/api/page/..%2f../0001/1", "/api/series/UPPER/delete",
+])
+def test_api_path_traversal_in_post_is_refused(api, path):
+    assert api.post(path, json={}).status_code == 404
+
+
+@pytest.mark.parametrize("path", [
+    "/api/chapter/..%2f..%2f/0001", "/img/..%2f../0001/1", "/cbz/..%2f../0001",
+    "/cover/..%2f..", "/api/chapter/x/..%2f..%2fconfig",
+])
+def test_api_path_traversal_in_get_is_404(api, app, path):
+    reply = api.get(path)
+    assert reply.status_code == 404
+    assert app.config["token"] not in reply.text
+
+
+def test_api_reply_never_leaks_internal_error_detail(api, sid, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("secret interne /home/x")
+
+    monkeypatch.setattr(server_module, "find_series", boom)
+    reply = api.post("/api/preview", json={"url": "https://example.org/s"})
+    assert reply.status_code == 500 and "secret" not in reply.text
+
+
+def test_state_reports_the_page_waiting_for_a_captcha(api):
+    assert api.get("/api/state").json()["captcha"] is None
+    with browser.waiting.waiting_for("https://example.org/c"):
+        assert api.get("/api/state").json()["captcha"] == "https://example.org/c"

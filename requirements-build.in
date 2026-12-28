@@ -1,0 +1,6 @@
+# Outils de construction des exécutables (workflow "applications").
+# Entrées de requirements.lock, avec les dépendances propres à Windows que pip-compile
+# n'ajouterait pas en résolvant sous Linux.
+pyinstaller
+pefile; sys_platform == "win32"
+pywin32-ctypes; sys_platform == "win32"

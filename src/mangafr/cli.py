@@ -13,7 +13,8 @@ from urllib.parse import urlparse
 from . import detect, logs, ocr, translate
 from .fetch import FetchError
 from .library import data_dir
-from .pipeline import process, render
+from .models import LANGS, TRANSLATORS
+from .pipeline import Options, process, render
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("translate", help="traduire un ou plusieurs liens ou fichiers")
     t.add_argument("sources", nargs="+")
     t.add_argument("-o", "--out", type=Path, default=Path("out"))
-    t.add_argument("--source-lang", choices=["ja", "en", "ko"], default="ja")
-    t.add_argument("--translator", choices=["auto", "claude", "ollama", "local", "google", "none"], default="auto")
+    t.add_argument("--source-lang", choices=list(LANGS), default="ja")
+    t.add_argument("--translator", choices=[*TRANSLATORS, "none"], default="auto")
     t.add_argument("--ocr", choices=["auto", "manga-ocr", "tesseract"], default="auto")
     t.add_argument("--detector", choices=["auto", "ctd", "classical"], default="auto")
     t.add_argument("--translate-sfx", action="store_true", help="traduire aussi les onomatopées")
@@ -77,16 +78,18 @@ def main(argv: list[str] | None = None) -> int:
         print(render(args.workdir, font=args.font, uppercase=not args.no_uppercase))
         return 0
 
+    options = Options(
+        source_lang=args.source_lang, detector=args.detector, ocr_engine=args.ocr,
+        translator=args.translator, translate_sfx=args.translate_sfx,
+        font=args.font, uppercase=not args.no_uppercase,
+    )
     failures = 0
     for source in args.sources:
         workdir = args.out / slug(source)
         try:
             page = process(
-                source, workdir,
-                source_lang=args.source_lang, detector=args.detector, ocr_engine=args.ocr,
-                translator=args.translator, translate_sfx=args.translate_sfx,
+                source, workdir, options,
                 allow_private=args.allow_private, image_index=args.image_index,
-                font=args.font, uppercase=not args.no_uppercase,
             )
         except (FetchError, ocr.OcrError, translate.TranslateError) as exc:
             log.error("%s : %s", source, exc)
