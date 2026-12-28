@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import traceback
 
+from .browser import CaptchaError
 from .crawler import Fetcher, chapter_images
 from .library import Library
 from .pipeline import process_image
@@ -66,7 +67,9 @@ class Worker(threading.Thread):
         self.library.update(sid, cid, status="running", error="")
         fetcher = self.make_fetcher()
         try:
-            images = chapter_images(fetcher, chapter["url"], series.get("image_selector"))
+            images = chapter_images(
+                fetcher, chapter["url"], series.get("image_selector"), series.get("browser", False)
+            )
             self.library.update(sid, cid, pages=len(images))
             for number, (url, image) in enumerate(images, 1):
                 if self._paused(sid):
@@ -80,6 +83,9 @@ class Worker(threading.Thread):
                 self.library.update(sid, cid, done=number)
                 self.library.update(sid, error="")
             self.library.update(sid, cid, status="done")
+        except CaptchaError as exc:
+            self.library.update(sid, cid, status="pending")
+            self.library.update(sid, paused=True, error=f"{exc}. Cliquez sur Reprendre.")
         except TranslateError as exc:
             # Le traducteur ne répond plus : inutile d'enchaîner les chapitres.
             self.library.update(sid, cid, status="pending")

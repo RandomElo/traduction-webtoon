@@ -28,6 +28,7 @@ def doctor() -> None:
         print(f"Tesseract {code} :", "ok" if code in langs else "absent")
     print("manga-ocr :", "installé" if ocr.has_manga_ocr() else "non installé")
     print("Claude :", "configuré" if translate.claude_available() else "non configuré")
+    print("Ollama :", translate.ollama_model() or "absent")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("sources", nargs="+")
     t.add_argument("-o", "--out", type=Path, default=Path("out"))
     t.add_argument("--source-lang", choices=["ja", "en", "ko"], default="ja")
-    t.add_argument("--translator", choices=["auto", "claude", "google", "none"], default="auto")
+    t.add_argument("--translator", choices=["auto", "claude", "ollama", "local", "google", "none"], default="auto")
     t.add_argument("--ocr", choices=["auto", "manga-ocr", "tesseract"], default="auto")
     t.add_argument("--detector", choices=["auto", "ctd", "classical"], default="auto")
     t.add_argument("--translate-sfx", action="store_true", help="traduire aussi les onomatopées")

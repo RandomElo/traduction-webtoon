@@ -194,8 +194,7 @@ def _region_in_window(gray: np.ndarray, box: Box, pad: int) -> tuple[np.ndarray 
     wx0, wy0 = max(0, x0 - pad), max(0, y0 - pad)
     wx1, wy1 = min(w, x1 + pad), min(h, y1 + pad)
     light = (gray[wy0:wy1, wx0:wx1] > 200).astype(np.uint8)
-    # Le texte lui-même ne doit pas découper la bulle.
-    light[y0 - wy0 : y1 - wy0, x0 - wx0 : x1 - wx0] = 1
+    # Les lettres forment des trous dans la bulle : remplir le contour extérieur les couvre.
     light = cv2.morphologyEx(light, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(light, connectivity=4)
     if n <= 1:
@@ -217,5 +216,9 @@ def _region_in_window(gray: np.ndarray, box: Box, pad: int) -> tuple[np.ndarray 
     comp = (labels == label).astype(np.uint8)
     contours, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     region = np.zeros((h, w), np.uint8)
+    # Une lettre collée au contour entaille la bulle : une bulle presque convexe est complétée.
+    hull = cv2.convexHull(np.vstack(contours))
+    if cv2.contourArea(max(contours, key=cv2.contourArea)) > 0.92 * cv2.contourArea(hull):
+        contours = [hull]
     cv2.drawContours(region, contours, -1, 255, cv2.FILLED, offset=(wx0, wy0))
     return region, False

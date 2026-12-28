@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mangafr"
-version = "0.2.0"
+version = "0.3.0"
 description = "Traduit en français une page de manga libre de droits à partir d'un lien"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,9 @@ dependencies = [
   "onnxruntime>=1.17",
   "pyphen>=0.15",
   "pytesseract>=0.3.10",
+  "playwright>=1.48",
+  "ctranslate2>=4.4",
+  "sentencepiece>=0.2",
 ]
 
 [project.optional-dependencies]

@@ -1,0 +1,114 @@
+"""Sites en JavaScript (avec un vrai navigateur s'il y en a un), Ollama et modèles Argos."""
+
+import json
+import threading
+import zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+from test_mangafr import make_page, png
+
+from mangafr import browser, offline, translate
+from mangafr.browser import BrowserError, render
+from mangafr.crawler import Fetcher, chapter_images, find_series
+from mangafr.models import Block
+
+SERIES = """<meta charset="utf-8"><title>Série JS</title><div id="l"></div><script>
+for (const n of [1, 2]) l.insertAdjacentHTML('beforeend',
+  `<a href="/chapter-${n}.html">Chapitre ${n}</a>`)</script>"""
+# Les pages n'arrivent qu'au défilement, et une adresse locale interdite est tentée.
+CHAPTER = """<div id="c" style="min-height:6000px"></div><script>
+let n = 0; const add = () => { if (n < 4) c.insertAdjacentHTML('beforeend',
+  `<img src="/p${++n}.png" style="display:block;height:1500px">`) };
+add(); addEventListener('scroll', add)</script>"""
+
+
+@pytest.fixture
+def site(tmp_path):
+    (tmp_path / "index.html").write_text(SERIES, "utf-8")
+    (tmp_path / "chapter-1.html").write_text(CHAPTER, "utf-8")
+    for i in range(1, 5):
+        (tmp_path / f"p{i}.png").write_bytes(png(make_page()))
+
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(tmp_path)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_javascript_site(site):
+    fetcher = Fetcher(allow_private=True, delay=0)
+    try:
+        title, chapters = find_series(fetcher, site + "/")
+        if len(chapters) < 2:
+            try:
+                render(site + "/", allow_private=True)
+            except BrowserError:
+                pytest.skip("aucun navigateur disponible")
+        assert title == "Série JS" and [c.number for c in chapters] == [1, 2]
+        pages = chapter_images(fetcher, chapters[0].url)
+        assert [url.rsplit("/", 1)[1] for url, _ in pages] == [f"p{i}.png" for i in range(1, 5)]
+    finally:
+        fetcher.close()
+
+
+def test_browser_cannot_reach_local_network(site):
+    with pytest.raises(Exception, match="privée|refusée"):
+        render(site + "/")
+
+
+def test_ollama_translation(monkeypatch):
+    monkeypatch.delenv("MANGAFR_OLLAMA_MODEL", raising=False)
+
+    def handler(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": "nomic-embed"},
+                                                        {"name": "qwen3:8b"}]})
+        body = json.loads(request.content)
+        assert body["model"] == "qwen3:8b" and body["stream"] is False
+        content = json.dumps({"translations": [{"id": 1, "french": "Salut"}]})
+        return httpx.Response(200, json={"message": {"content": content}})
+
+    blocks = [Block(1, [0, 0, 1, 1], source_text="Hi")]
+    translate.translate_ollama(blocks, "en", transport=httpx.MockTransport(handler))
+    assert blocks[0].translation == "Salut"
+
+
+def test_argos_extraction_keeps_only_the_model(tmp_path):
+    archive = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name in ("p/model/model.bin", "p/sentencepiece.model", "p/stanza/x.pt",
+                     "p/model/../../evil"):
+            zf.writestr(name, "x")
+    offline.extract(archive, tmp_path / "out")
+    found = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file())
+    assert found == ["a.zip", "out/model/model.bin", "out/sentencepiece.model"]
+
+
+CAPTCHA = """<meta charset="utf-8"><title>Just a moment...</title>
+<button onclick="document.cookie='ok=1'; location.reload()">Je suis humain</button>
+<script>if (document.cookie.includes('ok=1')) { document.title = 'Série';
+  document.body.innerHTML = '<a href="/chapter-1.html">Chapitre 1</a>' }</script>"""
+
+
+def test_captcha_waits_for_the_human(site, tmp_path, monkeypatch):
+    (tmp_path / "captcha.html").write_text(CAPTCHA, "utf-8")
+    monkeypatch.setattr(browser, "AUTO_WAIT", 1)
+    monkeypatch.setattr(browser, "HUMAN_WAIT", 2)
+    profile = tmp_path / "profile"
+    options = {"allow_private": True, "profile": profile, "show": False}
+    try:
+        with pytest.raises(browser.CaptchaError):  # personne ne clique
+            browser.render(site + "/captcha.html", **options)
+    except browser.BrowserError as exc:
+        pytest.skip(f"aucun navigateur : {exc}")
+    html, _ = browser.render(
+        site + "/captcha.html", on_challenge=lambda page: page.click("button"), **options
+    )
+    assert "Chapitre 1" in html[-1]

@@ -1,4 +1,4 @@
-"""Traducteurs : Claude (vision, recommandé), Google (sans clé) ou aucun."""
+"""Traducteurs : Claude, Ollama (libre), modèles hors ligne, Google ou aucun."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageDraw
 
+from . import offline
 from .models import Block
 
 DEFAULT_MODEL = "claude-opus-5-6"
@@ -173,3 +174,103 @@ def translate_google(blocks: list[Block], lang: str, transport=None) -> None:
             results = [_google(client, line, lang) for line in lines]
         for block, result in zip(todo, results, strict=True):
             block.translation = result.strip()
+
+
+OLLAMA_PREFERRED = ("qwen3", "qwen2.5", "gemma3", "gemma2", "mistral", "llama3")
+OLLAMA_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "translations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, "french": {"type": "string"}},
+                "required": ["id", "french"],
+            },
+        }
+    },
+    "required": ["translations"],
+}
+
+
+def _ollama_url() -> str:
+    host = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+    host = host.replace("0.0.0.0", "127.0.0.1")
+    return (host if "://" in host else f"http://{host}").rstrip("/")
+
+
+def _ollama_client(transport=None) -> httpx.Client:
+    # Serveur local : on ne passe pas par un proxy.
+    return httpx.Client(base_url=_ollama_url(), timeout=600, transport=transport, trust_env=False)
+
+
+def ollama_model(transport=None) -> str | None:
+    """Modèle à utiliser, ou None si Ollama ne tourne pas ou n'a aucun modèle."""
+    try:
+        with _ollama_client(transport) as client:
+            resp = client.get("/api/tags", timeout=2)
+            resp.raise_for_status()
+            names = [m["name"] for m in resp.json()["models"] if "embed" not in m["name"]]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return None
+    if wanted := os.environ.get("MANGAFR_OLLAMA_MODEL"):
+        return wanted
+    for prefix in OLLAMA_PREFERRED:
+        for name in names:
+            if name.startswith(prefix):
+                return name
+    return names[0] if names else None
+
+
+def translate_ollama(blocks: list[Block], lang: str, transport=None) -> None:
+    """Modèle libre exécuté sur le PC ; toute la page est envoyée d'un coup, pour le contexte."""
+    todo = [b for b in blocks if b.source_text.strip()]
+    if not todo:
+        return
+    model = ollama_model(transport)
+    if not model:
+        raise TranslateError(
+            "Ollama est injoignable ou sans modèle. Installez-le (ollama.com) puis : "
+            "ollama pull qwen3:8b"
+        )
+    lines = [{"id": b.id, "text": b.source_text} for b in todo]
+    prompt = (
+        f"Traduis en français ces bulles d'une page de manga en {LANG_NAMES[lang]}, dans l'ordre "
+        "de lecture : français naturel, oral, concis, cohérent d'une bulle à l'autre. Le texte "
+        "vient d'une reconnaissance optique et peut contenir des erreurs. Réponds en JSON.\n"
+        + json.dumps(lines, ensure_ascii=False)
+    )
+    try:
+        with _ollama_client(transport) as client:
+            resp = client.post(
+                "/api/chat",
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "format": OLLAMA_SCHEMA,
+                    "stream": False,
+                    "options": {"temperature": 0.2, "num_ctx": 8192},
+                },
+            )
+            resp.raise_for_status()
+            answer = json.loads(resp.json()["message"]["content"])
+            results = {int(r["id"]): str(r["french"]) for r in answer["translations"]}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise TranslateError(f"Ollama ({model}) a échoué : {exc}") from exc
+    if missing := [b.id for b in todo if b.id not in results]:
+        raise TranslateError(f"Ollama ({model}) a oublié les bulles {missing}")
+    for block in todo:
+        block.translation = results[block.id].strip()
+
+
+def translate_offline(blocks: list[Block], lang: str) -> None:
+    """Modèles Argos sur le PC : aucune limite, qualité modeste."""
+    todo = [b for b in blocks if b.source_text.strip()]
+    if not todo:
+        return
+    try:
+        results = offline.translate_lines([b.source_text for b in todo], lang)
+    except (httpx.HTTPError, OSError, RuntimeError, ValueError, ImportError) as exc:
+        raise TranslateError(f"Traduction hors ligne impossible : {exc}") from exc
+    for block, result in zip(todo, results, strict=True):
+        block.translation = result

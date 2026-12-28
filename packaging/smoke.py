@@ -23,6 +23,7 @@ for i, line in enumerate(["HELLO MY FRIEND", "HOW ARE YOU", "TODAY?"]):
 page.save(tmp / "page.png")
 
 subprocess.run([exe, "--check"], check=True, env=env)
+subprocess.run([exe, "--check-browser"], check=True, env=env)
 subprocess.run(
     [exe, "translate", str(tmp / "page.png"), "-o", str(tmp / "out"),
      "--source-lang", "en", "--translator", "none"],

@@ -5,7 +5,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/icon"
-        android:label="mangafr"
+        android:label="Traduction Webtoon"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
         <activity
