@@ -18,7 +18,7 @@ import httpx
 from bs4 import BeautifulSoup
 from PIL import Image
 
-from . import browser
+from . import browser, progress
 from .fetch import USER_AGENT, FetchError, _get, decode_image, image_size, make_transport
 from .logs import timed
 
@@ -233,6 +233,7 @@ def find_series(
 ):
     """Retourne (titre, chapitres dans l'ordre). Sans liste : la page est l'unique chapitre."""
     title, chapters, refused = "", {}, None
+    progress.current.set("reading")
     if not use_browser:
         try:
             title, chapters = _static_list(fetcher, url, selector)
@@ -241,8 +242,11 @@ def find_series(
                 raise
             refused = exc
             log.info("Le site refuse le téléchargement simple (HTTP %s)", exc.status)
+            progress.current.set("blocked")
     log.debug("Liens de chapitres sans navigateur : %d", len(chapters))
     if not chapters:
+        if not refused:
+            progress.current.set("browser")
         try:
             for html in fetcher.render(url):
                 soup = BeautifulSoup(html, "html.parser")

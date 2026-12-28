@@ -164,7 +164,8 @@ function addView() {
       h("label", {class: "field"}, h("span", {class: "label"}, "Images des pages (CSS)"), imageSel),
       h("label", {class: "check"}, browser,
         "Toujours lire avec le navigateur (automatique si rien n'est trouvé)")),
-    h("p", {class: "field"}, search));
+    h("p", {class: "field"}, search),
+    h("div", {id: "progress", class: "progress", role: "status", hidden: true}));
 
   return [h("div", {class: "narrow"},
     h("div", {class: "head"}, h("h1", {}, "Ajouter")), form, results)];
@@ -228,6 +229,25 @@ function ticker() {
     $("ticker").replaceChildren(h("b", {}, "Traduction"),
       h("span", {}, `${s.title} — ${c.title}, page ${c.done} / ${c.pages || "?"}`));
   }
+}
+
+// Étape de lecture du site : texte simple, mis à jour sans redessiner le formulaire.
+function updateProgress() {
+  const box = $("progress"), p = state.progress;
+  if (!box) return;
+  box.hidden = !p;
+  if (!p) return;
+  box.classList.toggle("failed", p.stage === "error");
+  const rows = [h("p", {class: "label"}, p.stage === "error" ? "Échec" : "En cours")];
+  if (p.stage === "error") {
+    rows.push(h("p", {class: "what"}, p.error));
+    if (p.hint) rows.push(h("p", {class: "hint"}, p.hint));
+  } else {
+    rows.push(h("p", {class: "what"}, p.text));
+    if (p.stage === "human") rows.push(h("p", {class: "hint"}, "Le chargement reprend ensuite tout seul."));
+  }
+  rows.push(h("p", {class: "meta"}, `${p.host} · ${p.elapsed} s`));
+  box.replaceChildren(...rows);
 }
 
 let cleanup = () => {};
@@ -295,6 +315,7 @@ function route() { return location.hash.slice(2).split("/"); }
 function paint(force) {
   const [page, a] = route();
   ticker();
+  updateProgress();
   if (page === "r") return;
   // Le formulaire d'ajout et la saisie d'une clé ne sont pas redessinés pendant la frappe.
   if (!force && (page === "add" || page === "settings")) return;
@@ -304,6 +325,7 @@ function paint(force) {
   const nodes = page === "add" ? addView() : page === "settings" ? settingsView()
     : page === "s" ? seriesView(a) : libraryView();
   view.replaceChildren(...nodes.flat().filter(Boolean));
+  updateProgress();
 }
 
 function navigate() {
@@ -319,6 +341,7 @@ function navigate() {
   else { paint(true); scrollTo(0, 0); }
 }
 
+let fastRefresh = null;
 async function refresh() {
   try {
     const first = !loaded;
@@ -326,6 +349,10 @@ async function refresh() {
     loaded = true;
     if (first) return;
     paint(false);
+    // Pendant une lecture, on rafraîchit chaque seconde pour suivre les étapes.
+    if (state.progress && state.progress.stage !== "error" && !fastRefresh) {
+      fastRefresh = setTimeout(() => { fastRefresh = null; refresh(); }, 1000);
+    }
   } catch (error) { fail(error); }
 }
 

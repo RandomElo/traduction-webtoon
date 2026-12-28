@@ -398,3 +398,28 @@ def test_state_reports_the_page_waiting_for_a_captcha(api):
     assert api.get("/api/state").json()["captcha"] is None
     with browser.waiting.waiting_for("https://example.org/c"):
         assert api.get("/api/state").json()["captcha"] == "https://example.org/c"
+
+
+def test_state_exposes_progress_and_a_failed_preview_keeps_its_error(app):
+    from mangafr import progress
+
+    def blocked(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(403)
+
+    app.make_fetcher = lambda: Fetcher(
+        allow_private=True, delay=0, transport=httpx.MockTransport(blocked), render=no_browser
+    )
+    progress.current.clear()
+    with client(app, headers={"X-Mangafr": "1"}) as c:
+        c.get(f"/?token={app.config['token']}")
+        assert c.get("/api/state").json()["progress"] is None
+        failed = c.post("/api/preview", json={"url": "https://example.org/s"})
+        assert failed.status_code == 400
+        state = c.get("/api/state").json()["progress"]
+        assert state["stage"] == "error" and "403" in state["error"] and "robots" in state["hint"]
+        assert state["host"] == "example.org"
+        app.make_fetcher = fetcher
+        assert c.post("/api/preview", json={"url": "https://example.org/s"}).status_code == 200
+        assert c.get("/api/state").json()["progress"] is None

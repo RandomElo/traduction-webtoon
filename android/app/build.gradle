@@ -2,14 +2,23 @@ plugins {
     id "com.android.application"
 }
 
+// Version automatique : 0.3.<nombre de commits>, code = minutes depuis le 2026-01-01 UTC.
+def commits = "git rev-list --count HEAD".execute(null, rootDir).text.trim() ?: "0"
+def minutes = ((System.currentTimeMillis() / 1000 as long) - 1767225600L).intdiv(60L) as int
+
 android {
     namespace "fr.mangafr"
-    compileSdk 34
+    compileSdk 35
     defaultConfig {
-        applicationId "fr.mangafr"
+        applicationId "fr.eloi.traductionwebtoon"
         minSdk 29
         targetSdk 34
-        versionCode 2
-        versionName "0.3.0"
+        versionCode minutes
+        versionName "0.3.${commits}"
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+        }
     }
 }

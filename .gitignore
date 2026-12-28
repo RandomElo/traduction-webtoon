@@ -31,3 +31,4 @@ audits/
 .claude/
 CLAUDE.md
 CLAUDE.local.md
+android/.gradle/

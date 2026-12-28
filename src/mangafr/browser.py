@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urljoin
 
-from . import config, guard_proxy
+from . import config, guard_proxy, progress
 from .fetch import MAX_IMAGE_BYTES, FetchError, check_url, proxy_from_env
 
 if TYPE_CHECKING:
@@ -99,21 +99,41 @@ class CaptchaError(BrowserError):
     pass
 
 
+# Chrome installé d'abord : c'est le navigateur que les sites protégés voient le plus souvent.
 def _candidates() -> list[dict[str, str]]:
     if custom := config.browser_path():
         return [{"executable_path": custom}]
-    found = [{"channel": "msedge"}, {"channel": "chrome"}, {}]
+    found = [{"channel": "chrome"}, {"channel": "msedge"}, {}]
     for name in ("chromium", "chromium-browser", "microsoft-edge", "google-chrome"):
         if path := shutil.which(name):
             found.append({"executable_path": path})
     return found
 
 
+# Un navigateur piloté par un robot se signale (bandeau « automatisé », navigator.webdriver) :
+# on retire ces marques pour qu'il se comporte comme un navigateur ordinaire. La vérification
+# du site reste faite par la personne, rien n'est résolu automatiquement.
+ANTI_AUTOMATION_ARGS = ["--disable-blink-features=AutomationControlled"]
+IGNORED_DEFAULT_ARGS = ["--enable-automation"]
+LOCALE = "fr-FR"
+TIMEZONE = "Europe/Paris"
+HIDE_WEBDRIVER_JS = """() => {
+  try { delete Navigator.prototype.webdriver; } catch (e) {}
+  if (navigator.webdriver) {
+    Object.defineProperty(navigator, 'webdriver', {get: () => undefined, configurable: true});
+  }
+}"""
+
+
 def _options(guard: str | None = None) -> dict[str, Any]:
     # Le bac à sable protège le PC des pages visitées ; il est impossible sous le compte root.
     sandbox = not (hasattr(os, "geteuid") and os.geteuid() == 0)
     proxy = config.https_proxy()
-    options: dict[str, Any] = {"chromium_sandbox": sandbox}
+    options: dict[str, Any] = {
+        "chromium_sandbox": sandbox,
+        "ignore_default_args": list(IGNORED_DEFAULT_ARGS),
+        "args": list(ANTI_AUTOMATION_ARGS),
+    }
     if guard:
         # <-loopback> : Chromium n'évite pas le proxy pour localhost, qui est donc refusé aussi.
         options["proxy"] = {"server": guard, "bypass": "<-loopback>"}
@@ -206,8 +226,25 @@ def _passes(page: Page, seconds: float) -> bool:
     while _is_challenge(page):
         if time.monotonic() > deadline:
             return False
-        page.wait_for_timeout(POLL_MS)
+        try:
+            page.wait_for_timeout(POLL_MS)
+        except Exception:  # redirection ou rechargement du site : on continue
+            if page.is_closed():
+                raise
     return True
+
+
+CLOSED_MESSAGE = re.compile(r"(target|page|context|browser)\b[^\n]*\bclosed", re.IGNORECASE)
+
+
+def _is_closed(page: Page, exc: Exception) -> bool:
+    """Vrai seulement si la page ou le navigateur est réellement fermé."""
+    try:
+        if page.is_closed():
+            return True
+    except Exception:  # noqa: BLE001 - le navigateur ne répond plus
+        return True
+    return bool(CLOSED_MESSAGE.search(str(getattr(exc, "message", exc))))
 
 
 def _visit(
@@ -225,12 +262,15 @@ def _visit(
             profile,
             headless=not visible,
             service_workers="block",
+            locale=LOCALE,
+            timezone_id=TIMEZONE,
             accept_downloads=False,
             viewport={"width": 1280, "height": 1000 if visible else 1600},
             **options,
         ),
         guard,
     )
+    context.add_init_script(f"({HIDE_WEBDRIVER_JS})()")
     received: list[Response] = []
     if visible:
 
@@ -301,14 +341,22 @@ def _solve_visible(
     try:
         with waiting.waiting_for(url):
             log.warning("Vérification demandée par le site, en attente : %s", url)
+            progress.current.set("human")
             try:
                 if on_challenge:
                     on_challenge(page)
                 if not _passes(page, HUMAN_WAIT):
                     raise CaptchaError("La vérification du site n'a pas été faite à temps")
-            except Error as exc:  # la fenêtre a été fermée pendant l'attente
-                raise CaptchaError("Fenêtre fermée avant la fin de la vérification") from exc
+            except Error as exc:
+                # Une navigation (redirection, rechargement) n'est pas une fenêtre fermée.
+                if _is_closed(page, exc):
+                    raise CaptchaError("Fenêtre fermée avant la fin de la vérification") from exc
+                log.warning("Erreur du navigateur pendant la vérification : %s", exc.message)
+                raise BrowserError(
+                    f"Le navigateur a échoué pendant la vérification : {exc.message[:200]}"
+                ) from exc
         log.info("Vérification faite, lecture de la page")
+        progress.current.set("browser")
         snapshots = _scroll(page)
         _keep_images(received, images)
         return snapshots
@@ -334,6 +382,7 @@ def render(
         raise BrowserError("Playwright n'est pas installé") from exc
     check_url(url, allow_private)
     images: dict[str, bytes] = {}
+    progress.current.set("browser")
     try:
         with (
             _lock,
@@ -352,8 +401,9 @@ def render(
             )
             return snapshots, images
     except Error as exc:
-        if "closed" in exc.message:
+        if CLOSED_MESSAGE.search(exc.message):
             raise CaptchaError("Fenêtre fermée avant la fin de la vérification") from exc
+        log.warning("Erreur du navigateur : %s", exc.message.split("\n")[0])
         raise BrowserError(f"Le navigateur n'a pas pu lire la page : {exc.message[:200]}") from exc
 
 
