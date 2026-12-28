@@ -1,0 +1,87 @@
+"""Enchaîne les étapes et tient le dossier de travail d'une page."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from . import detect as det
+from . import ocr, translate
+from .erase import erase
+from .fetch import load_page
+from .models import Block, Page
+from .typeset import typeset
+
+
+def resolve_translator(name: str) -> str:
+    if name != "auto":
+        return name
+    return "claude" if translate.claude_available() else "google"
+
+
+def process(
+    source: str,
+    workdir: Path,
+    *,
+    source_lang: str = "ja",
+    detector: str = "auto",
+    ocr_engine: str = "auto",
+    translator: str = "auto",
+    translate_sfx: bool = False,
+    allow_private: bool = False,
+    image_index: int | None = None,
+    font: str | None = None,
+    uppercase: bool = True,
+) -> Page:
+    image, real_source = load_page(source, allow_private, image_index)
+    workdir.mkdir(parents=True, exist_ok=True)
+    image.save(workdir / "original.png")
+    rgb = np.array(image)
+
+    boxes, mask, used_detector = det.detect(rgb, detector)
+    cv2.imwrite(str(workdir / "mask.png"), mask)
+    boxes = det.reading_order(boxes, rtl=source_lang == "ja")
+    page = Page(real_source, source_lang, used_detector, resolve_translator(translator))
+    page.blocks = [Block(i, box) for i, box in enumerate(boxes, 1)]
+    translate.annotate(image, page.blocks).save(workdir / "debug.png")
+
+    if page.blocks:
+        if page.translator == "claude":
+            translate.translate_claude(image, page.blocks, source_lang)
+        else:
+            for b in page.blocks:
+                b.source_text = ocr.read_text(image.crop(b.bbox), source_lang, ocr_engine)
+            if page.translator == "google":
+                try:
+                    translate.translate_google(page.blocks, source_lang)
+                except translate.TranslateError as exc:
+                    page.save(workdir / "page.json")  # garde le texte lu
+                    raise translate.TranslateError(
+                        f"{exc}\n  Texte lu conservé dans {workdir}/page.json : remplissez "
+                        f"« translation » puis lancez : mangafr render {workdir}"
+                    ) from exc
+    if not translate_sfx:
+        for b in page.blocks:
+            b.skip = b.kind == "onomatopee"
+    page.save(workdir / "page.json")
+    render(workdir, font=font, uppercase=uppercase)
+    return Page.load(workdir / "page.json")
+
+
+def render(workdir: Path, *, font: str | None = None, uppercase: bool = True) -> Path:
+    """Efface et réécrit à partir de page.json (utilisable après correction à la main)."""
+    page = Page.load(workdir / "page.json")
+    image = Image.open(workdir / "original.png").convert("RGB")
+    rgb = np.array(image)
+    mask = cv2.imread(str(workdir / "mask.png"), cv2.IMREAD_GRAYSCALE)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    regions = {b.id: det.bubble_region(gray, b.bbox) for b in page.blocks}
+    clean = Image.fromarray(erase(rgb, mask, page.blocks, regions))
+    clean.save(workdir / "clean.png")
+    final = workdir / "final.png"
+    typeset(clean, page.blocks, regions, font, uppercase).save(final)
+    page.save(workdir / "page.json")
+    return final
