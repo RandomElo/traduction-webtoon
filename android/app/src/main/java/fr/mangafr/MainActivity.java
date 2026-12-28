@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         TextView help = new TextView(this);
         help.setTextColor(Color.rgb(23, 21, 19));
         help.setText((error == null ? "" : error + "\n\n")
-                + "Sur le PC : ouvrez mangafr, Réglages, cochez « Autoriser le téléphone », "
+                + "Sur le PC : ouvrez Traduction Webtoon, Réglages, cochez « Autoriser le téléphone », "
                 + "puis recopiez ici le lien affiché. Le téléphone doit être sur le même Wi-Fi.");
         EditText input = new EditText(this);
         input.setTextColor(Color.rgb(23, 21, 19));
@@ -102,7 +102,7 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request,
                     WebResourceError error) {
                 if (request.isForMainFrame()) {
-                    showPairing("PC injoignable : vérifiez que mangafr est ouvert.");
+                    showPairing("PC injoignable : vérifiez que Traduction Webtoon est ouvert.");
                 }
             }
         });

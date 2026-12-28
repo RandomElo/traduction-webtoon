@@ -209,3 +209,155 @@ def test_render_splits_headless_then_visible(monkeypatch):
     with pytest.raises(browser.CaptchaError, match="aucun écran"):
         browser.render("https://example.org/")
     assert browser.render("https://example.org/", show=False)[0] == ["<html>"]
+
+
+# --- Navigateur discret, fenêtre de vérification, progression -------------------------------
+
+
+def test_launch_options_hide_the_automation_marks():
+    options = browser._options()
+    assert "--enable-automation" in options["ignore_default_args"]
+    assert "--disable-blink-features=AutomationControlled" in options["args"]
+    assert browser._candidates()[0] == {"channel": "chrome"}
+    assert "webdriver" in browser.HIDE_WEBDRIVER_JS
+    assert (browser.LOCALE, browser.TIMEZONE) == ("fr-FR", "Europe/Paris")
+
+
+def test_visit_sets_locale_timezone_init_script_and_keeps_the_guards(monkeypatch, tmp_path):
+    calls = {}
+
+    class Context:
+        pages = ()
+
+        def add_init_script(self, script):
+            calls["init"] = script
+
+        def route(self, pattern, handler):
+            calls.setdefault("routes", []).append(pattern)
+
+        def route_web_socket(self, pattern, handler):
+            calls["ws"] = pattern
+
+        def on(self, *a):
+            pass
+
+        def new_page(self):
+            class Page:
+                def goto(self, *a, **k):
+                    return None
+
+            return Page()
+
+    class Chromium:
+        def launch_persistent_context(self, profile, **kwargs):
+            calls["kwargs"] = kwargs
+            return Context()
+
+    class Playwright:
+        chromium = Chromium()
+
+    browser._visit(Playwright(), "https://example.org/", False, {}, str(tmp_path), True, "http://g")
+    kwargs = calls["kwargs"]
+    assert kwargs["locale"] == "fr-FR" and kwargs["timezone_id"] == "Europe/Paris"
+    assert kwargs["proxy"]["server"] == "http://g"
+    assert "webdriver" in calls["init"]
+    assert calls["ws"] == "**/*" and calls["routes"] == ["**/*"]
+
+
+class NavigatingPage(FakePage):
+    """Page dont le titre échoue pendant une redirection puis devient normal."""
+
+    def __init__(self, error, closed_after=False):
+        super().__init__(challenge=False, broken=True)
+        self.error, self.calls, self.closed_after = error, 0, closed_after
+
+    def title(self):
+        self.calls += 1
+        if self.calls < 3:
+            raise self.error
+        return "Série"
+
+    def wait_for_timeout(self, ms):
+        if self.calls == 1:
+            raise self.error  # le site recharge la page pendant l'attente
+
+
+def _fake_visit(page):
+    class Context:
+        def close(self):
+            pass
+
+    return lambda *a: (Context(), page, [], 200)
+
+
+def test_navigation_during_the_visible_wait_is_not_a_closed_window(monkeypatch):
+    pytest.importorskip("playwright")
+    from playwright.sync_api import Error
+
+    page = NavigatingPage(Error("Execution context was destroyed, most likely because of a navigation"))
+    monkeypatch.setattr(browser, "_visit", _fake_visit(page))
+    monkeypatch.setattr(browser, "_scroll", lambda p: ["<html>ok"])
+    result = browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
+    assert result == ["<html>ok"]
+
+
+def test_really_closed_window_is_reported_and_other_errors_keep_their_message(monkeypatch):
+    pytest.importorskip("playwright")
+    from playwright.sync_api import Error
+
+    closed = FakePage(closed=True)
+    monkeypatch.setattr(browser, "_visit", _fake_visit(closed))
+    monkeypatch.setattr(browser, "_passes", lambda p, s: (_ for _ in ()).throw(Error("boom")))
+    with pytest.raises(browser.CaptchaError, match="Fenêtre fermée"):
+        browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
+
+    monkeypatch.setattr(browser, "_visit", _fake_visit(FakePage()))
+    with pytest.raises(browser.BrowserError, match="boom") as info:
+        browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
+    assert not isinstance(info.value, browser.CaptchaError)
+
+    monkeypatch.setattr(
+        browser, "_passes",
+        lambda p, s: (_ for _ in ()).throw(Error("Target page, context or browser has been closed")),
+    )
+    with pytest.raises(browser.CaptchaError, match="Fenêtre fermée"):
+        browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
+
+
+def test_connection_closed_error_is_not_a_closed_window():
+    assert not browser.CLOSED_MESSAGE.search("net::ERR_CONNECTION_CLOSED at https://x")
+    assert browser.CLOSED_MESSAGE.search("Target page, context or browser has been closed")
+
+
+def test_progress_transitions():
+    from mangafr import progress
+
+    p = progress.Progress()
+    assert p.snapshot() is None
+    p.set("browser")  # sans lecture en cours : ignoré
+    assert p.snapshot() is None
+    p.start("https://comix.st/title/x")
+    snap = p.snapshot()
+    assert snap["stage"] == "reading" and snap["host"] == "comix.st" and snap["elapsed"] >= 0
+    p.set("blocked")
+    assert "bloque les robots" in p.snapshot()["text"]
+    p.set("human")
+    assert "faites la vérification" in p.snapshot()["text"]
+    p.fail("Erreur HTTP 403 pour https://comix.st/", 403)
+    snap = p.snapshot()
+    assert snap["stage"] == "error" and "403" in snap["error"] and "robots" in snap["hint"]
+    p.set("browser")  # après l'échec, rien ne change
+    assert p.snapshot()["stage"] == "error"
+    p.finish()  # l'erreur reste affichée
+    assert p.snapshot()["stage"] == "error"
+    p.start("https://comix.st/")
+    p.finish()
+    assert p.snapshot() is None
+
+
+def test_progress_hints():
+    from mangafr import progress
+
+    assert progress.hint_for("Fenêtre fermée avant la fin de la vérification")
+    assert progress.hint_for("pas faite à temps")
+    assert progress.hint_for("autre chose") is None

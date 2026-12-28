@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import browser, logs
+from . import browser, logs, progress
 from .crawler import Fetcher, find_series
 from .fetch import FetchError, check_url
 from .jobs import Worker
@@ -133,6 +133,7 @@ class App:
             "series": self.library.list(),
             "settings": settings,
             "captcha": browser.waiting.url,
+            "progress": progress.current.snapshot(),
         }
 
     def close(self) -> None:
@@ -327,13 +328,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_preview(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
         url = require(data, "url", kind=str)
+        progress.current.start(url)
         fetcher = self.app.make_fetcher()
         try:
             title, chapters = find_series(
                 fetcher, url, data.get("selector") or None, bool(data.get("browser"))
             )
+        except FetchError as exc:
+            progress.current.fail(str(exc), exc.status)
+            raise
+        except Exception:
+            progress.current.fail("Erreur interne : consultez le journal")
+            raise
         finally:
             fetcher.close()
+        progress.current.finish()
         return {"title": title, "chapters": [vars(c) for c in chapters]}
 
     def _check_series_urls(self, url: str, chapters: list[Any]) -> None:
