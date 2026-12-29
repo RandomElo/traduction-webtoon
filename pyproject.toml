@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mangafr"
+name = "traduction-webtoon"
 version = "0.3.0"
 description = "Traduit en français une page de manga libre de droits à partir d'un lien"
 readme = "README.md"
@@ -28,11 +28,11 @@ mangaocr = ["manga-ocr>=0.1.11"]
 dev = ["pytest>=8", "ruff>=0.6", "anthropic>=1.0"]
 
 [project.scripts]
-mangafr = "mangafr.cli:main"
-mangafr-app = "mangafr.app:main"
+traduction-webtoon = "traduction_webtoon.cli:main"
+traduction-webtoon-app = "traduction_webtoon.app:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/mangafr"]
+packages = ["src/traduction_webtoon"]
 
 [tool.ruff]
 line-length = 100

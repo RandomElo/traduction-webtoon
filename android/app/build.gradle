@@ -7,7 +7,7 @@ def commits = "git rev-list --count HEAD".execute(null, rootDir).text.trim() ?: 
 def minutes = ((System.currentTimeMillis() / 1000 as long) - 1767225600L).intdiv(60L) as int
 
 android {
-    namespace "fr.mangafr"
+    namespace "fr.eloi.traductionwebtoon"
     compileSdk 35
     defaultConfig {
         applicationId "fr.eloi.traductionwebtoon"

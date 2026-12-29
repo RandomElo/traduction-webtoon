@@ -1,13 +1,13 @@
 import logging
 
-from mangafr import logs
+from traduction_webtoon import logs
 
 
 def test_secrets_are_masked_and_errors_filtered(tmp_path):
     logs.setup(tmp_path)
-    log = logging.getLogger("mangafr.test")
+    log = logging.getLogger("traduction_webtoon.test")
     log.info("lien http://192.168.1.2:8737/?token=SECRET1&x=1 et sk-ant-api03-SECRET2")
-    log.debug("Cookie: mangafr_token=SECRET3")
+    log.debug("Cookie: traduction_webtoon_token=SECRET3")
     try:
         raise ValueError("boum api_key=SECRET4")
     except ValueError:

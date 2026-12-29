@@ -6,10 +6,10 @@ import httpx
 from PIL import Image
 from test_app import app  # noqa: F401 - fixture
 
-from mangafr import browser, translate
-from mangafr.models import Block, Page
-from mangafr.pipeline import render
-from mangafr.server import COOKIE
+from traduction_webtoon import browser, translate
+from traduction_webtoon.models import Block, Page
+from traduction_webtoon.pipeline import render
+from traduction_webtoon.server import COOKIE
 
 
 def test_translator_status_is_cached_for_ten_seconds(monkeypatch):

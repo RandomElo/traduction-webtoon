@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw
 
 exe = str(Path(sys.argv[1]).resolve())
 tmp = Path(tempfile.mkdtemp())
-env = dict(os.environ, MANGAFR_HOME=str(tmp / "home"), MANGAFR_CACHE=str(tmp / "cache"))
+env = dict(os.environ, TRADUCTION_WEBTOON_HOME=str(tmp / "home"), TRADUCTION_WEBTOON_CACHE=str(tmp / "cache"))
 
 page = Image.new("RGB", (900, 900), (150, 150, 150))
 draw = ImageDraw.Draw(page)
@@ -40,7 +40,7 @@ try:
         try:
             token = json.loads((tmp / "home" / "config.json").read_text())["token"]
             request = urllib.request.Request(
-                "http://127.0.0.1:8799/api/state", headers={"Cookie": f"mangafr_token={token}"}
+                "http://127.0.0.1:8799/api/state", headers={"Cookie": f"traduction_webtoon_token={token}"}
             )
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             assert b'"series"' in opener.open(request, timeout=5).read()

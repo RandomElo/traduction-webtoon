@@ -1,9 +1,9 @@
 name: applications
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [main]
-    tags: ["v*"]
 permissions:
   contents: read
 jobs:
@@ -13,9 +13,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-22.04
-            name: mangafr-linux
+            name: traduction-webtoon-linux
           - os: windows-latest
-            name: mangafr-windows
+            name: traduction-webtoon-windows
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -62,21 +62,21 @@ jobs:
           for f in bundle/tesseract* bundle/*.dll; do
             [ -f "$f" ] && args+=(--add-binary "$f${sep}tesseract")
           done
-          pyinstaller --noconfirm --onedir --name mangafr \
-            --collect-data mangafr --collect-data pyphen --collect-submodules anthropic \
+          pyinstaller --noconfirm --onedir --name traduction-webtoon \
+            --collect-data traduction_webtoon --collect-data pyphen --collect-submodules anthropic \
             --collect-all playwright --collect-all ctranslate2 --collect-all sentencepiece \
             --add-data "bundle/tessdata${sep}tesseract/tessdata" "${args[@]}" packaging/launch.py
       - name: Vérifier l'exécutable
         shell: bash
         run: |
-          exe=dist/mangafr/mangafr; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          exe=dist/traduction-webtoon/traduction-webtoon; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
           python packaging/smoke.py "$exe"
       - name: Archiver
         shell: bash
         run: |
           cd dist
-          if [ "$RUNNER_OS" = Windows ]; then 7z a ../${{ matrix.name }}.zip mangafr
-          else tar czf ../${{ matrix.name }}.tar.gz mangafr; fi
+          if [ "$RUNNER_OS" = Windows ]; then 7z a ../${{ matrix.name }}.zip traduction-webtoon
+          else tar czf ../${{ matrix.name }}.tar.gz traduction-webtoon; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.name }}
@@ -98,22 +98,8 @@ jobs:
         with:
           gradle-version: "8.10.2"
       - run: gradle -p android assembleDebug --no-daemon
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk mangafr-android.apk
+      - run: cp android/app/build/outputs/apk/debug/app-debug.apk traduction-webtoon-android.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mangafr-android
-          path: mangafr-android.apk
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, android]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" mangafr-* -R "$GITHUB_REPOSITORY" --generate-notes
+          name: traduction-webtoon-android
+          path: traduction-webtoon-android.apk

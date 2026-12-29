@@ -8,12 +8,12 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
-from test_mangafr import make_page, png
+from test_traduction_webtoon import make_page, png
 
-from mangafr import browser, offline, translate
-from mangafr.browser import BrowserError, render
-from mangafr.crawler import Fetcher, chapter_images, find_series
-from mangafr.models import Block
+from traduction_webtoon import browser, offline, translate
+from traduction_webtoon.browser import BrowserError, render
+from traduction_webtoon.crawler import Fetcher, chapter_images, find_series
+from traduction_webtoon.models import Block
 
 SERIES = """<meta charset="utf-8"><title>Série JS</title><div id="l"></div><script>
 for (const n of [1, 2]) l.insertAdjacentHTML('beforeend',
@@ -65,7 +65,7 @@ def test_browser_cannot_reach_local_network(site):
 
 
 def test_ollama_translation(monkeypatch):
-    monkeypatch.delenv("MANGAFR_OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("TRADUCTION_WEBTOON_OLLAMA_MODEL", raising=False)
 
     def handler(request):
         if request.url.path == "/api/tags":
@@ -219,11 +219,9 @@ def test_launch_options_hide_the_automation_marks():
     assert "--enable-automation" in options["ignore_default_args"]
     assert "--disable-blink-features=AutomationControlled" in options["args"]
     assert browser._candidates()[0] == {"channel": "chrome"}
-    assert "webdriver" in browser.HIDE_WEBDRIVER_JS
-    assert (browser.LOCALE, browser.TIMEZONE) == ("fr-FR", "Europe/Paris")
 
 
-def test_visit_sets_locale_timezone_init_script_and_keeps_the_guards(monkeypatch, tmp_path):
+def test_visit_keeps_the_guards_and_adds_no_fingerprint_tricks(monkeypatch, tmp_path):
     calls = {}
 
     class Context:
@@ -258,9 +256,9 @@ def test_visit_sets_locale_timezone_init_script_and_keeps_the_guards(monkeypatch
 
     browser._visit(Playwright(), "https://example.org/", False, {}, str(tmp_path), True, "http://g")
     kwargs = calls["kwargs"]
-    assert kwargs["locale"] == "fr-FR" and kwargs["timezone_id"] == "Europe/Paris"
+    assert "locale" not in kwargs and "timezone_id" not in kwargs
     assert kwargs["proxy"]["server"] == "http://g"
-    assert "webdriver" in calls["init"]
+    assert "init" not in calls
     assert calls["ws"] == "**/*" and calls["routes"] == ["**/*"]
 
 
@@ -330,7 +328,7 @@ def test_connection_closed_error_is_not_a_closed_window():
 
 
 def test_progress_transitions():
-    from mangafr import progress
+    from traduction_webtoon import progress
 
     p = progress.Progress()
     assert p.snapshot() is None
@@ -356,8 +354,196 @@ def test_progress_transitions():
 
 
 def test_progress_hints():
-    from mangafr import progress
+    from traduction_webtoon import progress
 
     assert progress.hint_for("Fenêtre fermée avant la fin de la vérification")
     assert progress.hint_for("pas faite à temps")
     assert progress.hint_for("autre chose") is None
+
+
+class FakeProcess:
+    def __init__(self, command, **kwargs):
+        self.command, self.code, self.terminated, self.killed = command, None, False, False
+
+    def poll(self):
+        return self.code
+
+    def terminate(self):
+        self.terminated, self.code = True, 0
+
+    def kill(self):
+        self.killed, self.code = True, -9
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+class FakeCdpPage:
+    def is_closed(self):
+        return False
+
+
+class FakeCdpContext:
+    def __init__(self):
+        self.pages = [FakeCdpPage()]
+        self.routes, self.handlers, self.ws = [], {}, []
+
+    def route(self, pattern, handler):
+        self.routes.append(pattern)
+
+    def on(self, name, handler):
+        self.handlers[name] = handler
+
+    def route_web_socket(self, pattern, handler):
+        self.ws.append(pattern)
+
+
+class FakeCdpBrowser:
+    def __init__(self):
+        self.contexts, self.closed = [FakeCdpContext()], False
+
+    def close(self):
+        self.closed = True
+
+
+def _cdp_playwright(browser=None, error=None):
+    class Chromium:
+        def connect_over_cdp(self, endpoint):
+            if error:
+                raise error
+            Chromium.endpoint = endpoint
+            return browser
+
+    class Playwright:
+        chromium = Chromium()
+
+    return Playwright()
+
+
+def _patch_chrome(monkeypatch, found="/usr/bin/google-chrome"):
+    started = []
+
+    def popen(command, **kwargs):
+        started.append(FakeProcess(command))
+        return started[-1]
+
+    monkeypatch.setattr(browser.shutil, "which", lambda name: found if name == "google-chrome" else None)
+    monkeypatch.setattr(browser.subprocess, "Popen", popen)
+    monkeypatch.setattr(browser.config, "browser_path", lambda: None)
+    monkeypatch.setattr(browser.config, "https_proxy", lambda: None)
+    return started
+
+
+def test_free_port_is_on_loopback_and_usable():
+    port = browser._free_port()
+    assert 1024 <= port <= 65535
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
+
+
+def test_real_chrome_command_has_no_automation_flags():
+    command = browser._chrome_command("/c", 9222, "/prof", "http://127.0.0.1:5", "https://e.org/")
+    assert command[0] == "/c" and command[-1] == "https://e.org/"
+    assert "--remote-debugging-port=9222" in command
+    assert "--remote-debugging-address=127.0.0.1" in command
+    assert "--user-data-dir=/prof" in command
+    assert "--proxy-server=http://127.0.0.1:5" in command
+    assert "--proxy-bypass-list=<-loopback>" in command
+    assert not [a for a in command if "AutomationControlled" in a or "enable-automation" in a]
+    without = browser._chrome_command("/c", 1, "/p", None, "https://e.org/")
+    assert not [a for a in without if a.startswith("--proxy-server")]
+
+
+def test_launch_real_chrome_connects_and_closes_the_process(monkeypatch):
+    started = _patch_chrome(monkeypatch)
+    fake = FakeCdpBrowser()
+    playwright = _cdp_playwright(fake)
+    _, page, close = browser._launch_real_chrome(playwright, "https://e.org/", "/p", "http://g")
+    assert playwright.chromium.endpoint.startswith("http://127.0.0.1:")
+    assert page is fake.contexts[0].pages[0]
+    assert started[0].command[0] == "/usr/bin/google-chrome"
+    assert not started[0].terminated
+    close()
+    assert fake.closed and started[0].terminated
+
+
+def test_launch_real_chrome_falls_back_without_chrome_or_on_connect_error(monkeypatch):
+    started = _patch_chrome(monkeypatch, found=None)
+    assert browser._launch_real_chrome(_cdp_playwright(FakeCdpBrowser()), "u", "/p", None) is None
+    assert not started
+
+    started = _patch_chrome(monkeypatch)
+    monkeypatch.setattr(browser, "CDP_WAIT_SECONDS", 0)
+    assert browser._launch_real_chrome(_cdp_playwright(error=RuntimeError("refused")), "u", "/p", None) is None
+    assert started[0].terminated
+
+
+def test_visit_visible_real_chrome_relies_on_the_guard_proxy(monkeypatch):
+    started = _patch_chrome(monkeypatch)
+    fake = FakeCdpBrowser()
+    fake.contexts[0].pages[0].wait_for_load_state = lambda *a, **k: None
+    context, *_ = browser._visit(
+        _cdp_playwright(fake), "https://e.org/", False, {}, "/p", True, "http://g"
+    )
+    inner = fake.contexts[0]
+    # Avec le proxy de garde, c'est lui qui contrôle le réseau : aucune interception Playwright.
+    assert inner.routes == [] and inner.ws == [] and "response" in inner.handlers
+    assert any(a == "--proxy-server=http://g" for a in started[0].command)
+    context.close()
+    assert started[0].terminated and fake.closed
+
+
+def test_visit_visible_terminates_chrome_when_the_page_fails(monkeypatch):
+    started = _patch_chrome(monkeypatch)
+    fake = FakeCdpBrowser()
+
+    def boom(*a, **k):
+        raise RuntimeError("load failed")
+
+    fake.contexts[0].pages[0].wait_for_load_state = boom
+    with pytest.raises(RuntimeError):
+        browser._visit(_cdp_playwright(fake), "https://e.org/", False, {}, "/p", True, None)
+    assert started[0].terminated
+
+
+def test_visit_visible_falls_back_to_playwright_launch(monkeypatch):
+    _patch_chrome(monkeypatch, found=None)
+    calls = {}
+
+    class Context:
+        pages = ()
+        def new_page(self):
+            return type("P", (), {"goto": lambda self, *a, **k: None})()
+
+        def route(self, *a): pass
+        def on(self, *a): pass
+        def route_web_socket(self, *a): pass
+
+    class Chromium:
+        def launch_persistent_context(self, profile, **kwargs):
+            calls["args"] = kwargs
+            return Context()
+
+    class Playwright:
+        chromium = Chromium()
+
+    browser._visit(Playwright(), "https://e.org/", False, {}, "/p", True, None)
+    assert "--disable-blink-features=AutomationControlled" in calls["args"]["args"]
+
+
+def test_exited_chrome_process_counts_as_a_closed_window():
+    process = FakeProcess([])
+    assert not browser._is_closed(FakeCdpPage(), Exception("x"), process)
+    process.code = 0
+    assert browser._is_closed(FakeCdpPage(), Exception("x"), process)
+
+
+def test_visit_visible_real_chrome_without_guard_keeps_the_route_checks(monkeypatch):
+    _patch_chrome(monkeypatch)
+    fake = FakeCdpBrowser()
+    fake.contexts[0].pages[0].wait_for_load_state = lambda *a, **k: None
+    browser._visit(_cdp_playwright(fake), "https://e.org/", False, {}, "/p", True, None)
+    inner = fake.contexts[0]
+    assert inner.routes == ["**/*"] and inner.ws == ["**/*"]

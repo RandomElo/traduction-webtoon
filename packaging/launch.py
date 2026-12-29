@@ -2,8 +2,8 @@
 
 import sys
 
-from mangafr import app, cli
-from mangafr.ocr import use_bundled_tesseract
+from traduction_webtoon import app, cli
+from traduction_webtoon.ocr import use_bundled_tesseract
 
 if __name__ == "__main__":
     if sys.argv[1:2] and sys.argv[1] in ("translate", "render", "doctor"):

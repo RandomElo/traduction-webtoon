@@ -7,8 +7,8 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from mangafr.library import Library, series_id
-from mangafr.models import Page
+from traduction_webtoon.library import Library, series_id
+from traduction_webtoon.models import Page
 
 CHAPTERS = [{"url": "https://example.org/c1", "title": "Un"},
             {"url": "https://example.org/c2", "title": "Deux"}]
