@@ -7,9 +7,9 @@ SRC="${1:-dist/traduction-webtoon}"
 OUT="${2:-Traduction-Webtoon-x86_64.AppImage}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ICON="${ICON:-$HERE/assets/traduction-webtoon.png}"
-# Version épinglée d'appimagetool et sa somme SHA-256 (à fournir avant la première fabrication).
+# Version épinglée d'appimagetool et sa somme SHA-256 (somme relevée sur la version 1.9.0).
 TOOL_URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage}"
-TOOL_SHA256="${APPIMAGETOOL_SHA256:-}"
+TOOL_SHA256="${APPIMAGETOOL_SHA256:-46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1}"
 
 [ -x "$SRC/traduction-webtoon" ] || { echo "Introuvable : $SRC/traduction-webtoon" >&2; exit 1; }
 [ -f "$ICON" ] || { echo "Icône introuvable : $ICON" >&2; exit 1; }
