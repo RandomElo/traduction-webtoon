@@ -32,3 +32,11 @@ audits/
 CLAUDE.md
 CLAUDE.local.md
 android/.gradle/
+
+# installeur et paquets générés
+installer/build/
+installer/dist/
+*.spec
+*.AppImage
+*.AppDir/
+Installeur-Traduction-Webtoon.exe

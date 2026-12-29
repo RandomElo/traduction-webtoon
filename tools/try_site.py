@@ -6,8 +6,8 @@ python tools/try_site.py URL [--lang en]
 import argparse
 from pathlib import Path
 
-from mangafr.crawler import Fetcher, chapter_images, find_series
-from mangafr.pipeline import process_image
+from traduction_webtoon.crawler import Fetcher, chapter_images, find_series
+from traduction_webtoon.pipeline import process_image
 
 parser = argparse.ArgumentParser()
 parser.add_argument("url")

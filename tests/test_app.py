@@ -9,13 +9,19 @@ import httpx
 import pytest
 from bs4 import BeautifulSoup
 from PIL import Image
-from test_mangafr import make_page, png
+from test_traduction_webtoon import make_page, png
 
-from mangafr import browser, jobs, pipeline
-from mangafr import server as server_module
-from mangafr.crawler import Fetcher, _only_pages, chapter_images, find_series, parse_chapters
-from mangafr.fetch import FetchError
-from mangafr.server import COOKIE, App, Handler
+from traduction_webtoon import browser, jobs, pipeline
+from traduction_webtoon import server as server_module
+from traduction_webtoon.crawler import (
+    Fetcher,
+    _only_pages,
+    chapter_images,
+    find_series,
+    parse_chapters,
+)
+from traduction_webtoon.fetch import FetchError
+from traduction_webtoon.server import COOKIE, App, Handler
 
 SERIES = """<html><title>Ma série</title>
 <a href="/s/chapter-2">Chapitre 2</a><a href="/s/chapter-1">Chapitre 1</a>
@@ -37,7 +43,7 @@ def site(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
-def no_browser(url, allow_private):
+def no_browser(url, allow_private, **_):
     raise browser.BrowserError("pas de navigateur")
 
 
@@ -87,11 +93,12 @@ def test_server_requires_token_and_known_host(app):
         assert c.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
         assert c.post("/api/series/x/delete", json={}).status_code == 403
         assert c.get("/img/..%2f..%2fconfig/0001/1").status_code == 404
-        assert c.get("/api/logs").json()["path"].endswith("mangafr.log")
+        assert c.get("/api/logs").json()["path"].endswith("traduction-webtoon.log")
 
 
 def test_add_series_translate_read_and_correct(app):
-    headers = {"X-Mangafr": "1"}
+    app.config["trial"] = False  # tous les chapitres, pas seulement le chapitre d'essai
+    headers = {"X-Traduction-Webtoon": "1"}
     with client(app, headers=headers) as c:
         c.get(f"/?token={app.config['token']}")
         found = c.post("/api/preview", json={"url": "https://example.org/s"}).json()
@@ -166,8 +173,8 @@ def test_a_chapter_link_gives_that_chapter_only():
 
 
 def test_lan_off_rotates_token_and_cookie_lasts_30_days(app, monkeypatch):
-    monkeypatch.setattr("mangafr.server.lan_ip", lambda: "127.0.0.2")
-    headers = {"X-Mangafr": "1"}
+    monkeypatch.setattr("traduction_webtoon.server.lan_ip", lambda: "127.0.0.2")
+    headers = {"X-Traduction-Webtoon": "1"}
     with client(app, headers=headers) as c:
         old = app.config["token"]
         cookie = c.get(f"/?token={old}").headers["set-cookie"]
@@ -188,7 +195,7 @@ def test_lan_off_rotates_token_and_cookie_lasts_30_days(app, monkeypatch):
 
 
 def test_lan_stays_off_after_restart(tmp_path, monkeypatch):
-    monkeypatch.setattr("mangafr.server.lan_ip", lambda: "127.0.0.2")
+    monkeypatch.setattr("traduction_webtoon.server.lan_ip", lambda: "127.0.0.2")
     (tmp_path / "config.json").write_text(
         json.dumps({"lan": True, "token": "ancien", "api_key": ""}), "utf-8"
     )
@@ -227,7 +234,7 @@ def test_security_headers_and_silent_socket_closed(app, monkeypatch):
 
 
 # Cas d'erreur de l'API : un test par cas.
-POST = {"X-Mangafr": "1"}
+POST = {"X-Traduction-Webtoon": "1"}
 
 
 @pytest.fixture
@@ -364,7 +371,7 @@ def test_api_post_without_header_is_refused(app):
     with client(app) as c:
         c.get(f"/?token={app.config['token']}")
         assert c.post("/api/preview", json={"url": "https://example.org/s"}).status_code == 403
-        assert c.post("/api/preview", json={}, headers={"X-Mangafr": "0"}).status_code == 403
+        assert c.post("/api/preview", json={}, headers={"X-Traduction-Webtoon": "0"}).status_code == 403
 
 
 @pytest.mark.parametrize("path", [
@@ -401,7 +408,7 @@ def test_state_reports_the_page_waiting_for_a_captcha(api):
 
 
 def test_state_exposes_progress_and_a_failed_preview_keeps_its_error(app):
-    from mangafr import progress
+    from traduction_webtoon import progress
 
     def blocked(request):
         if request.url.path == "/robots.txt":
@@ -412,7 +419,7 @@ def test_state_exposes_progress_and_a_failed_preview_keeps_its_error(app):
         allow_private=True, delay=0, transport=httpx.MockTransport(blocked), render=no_browser
     )
     progress.current.clear()
-    with client(app, headers={"X-Mangafr": "1"}) as c:
+    with client(app, headers={"X-Traduction-Webtoon": "1"}) as c:
         c.get(f"/?token={app.config['token']}")
         assert c.get("/api/state").json()["progress"] is None
         failed = c.post("/api/preview", json={"url": "https://example.org/s"})
@@ -423,3 +430,248 @@ def test_state_exposes_progress_and_a_failed_preview_keeps_its_error(app):
         app.make_fetcher = fetcher
         assert c.post("/api/preview", json={"url": "https://example.org/s"}).status_code == 200
         assert c.get("/api/state").json()["progress"] is None
+
+
+def test_second_launch_reopens_the_running_app(tmp_path, monkeypatch):
+    from traduction_webtoon import app as app_module
+
+    opened = []
+    monkeypatch.setattr(app_module.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app_module, "data_dir", lambda: tmp_path)
+    (tmp_path / "config.json").write_text('{"token": "abc"}', "utf-8")
+    assert app_module._open_running(8737, False) == 0
+    assert opened == ["http://127.0.0.1:8737/?token=abc"]
+    (tmp_path / "config.json").unlink()
+    assert app_module._open_running(8737, False) == 1
+
+
+def add_two_chapters(c):
+    found = c.post("/api/preview", json={"url": "https://example.org/s"}).json()
+    body = {"url": "https://example.org/s", "title": found["title"], "lang": "en",
+            "translator": "google", "chapters": found["chapters"], "confirm": True}
+    return c.post("/api/series", json=body).json()["id"]
+
+
+def run_queue(app):
+    while task := app.worker.next_task():
+        app.worker.run_chapter(*task)
+
+
+def test_trial_mode_translates_whole_first_chapter_then_stops_and_resumes(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        settings = c.get("/api/state").json()["settings"]
+        assert settings["trial"] is True and settings["trial_chapter"] == 1  # actif par défaut
+        assert "trial_page" not in settings
+        sid = add_two_chapters(c)
+        run_queue(app)
+        chapters = c.get("/api/state").json()["series"][0]["chapters"]
+        assert [(ch["status"], ch["done"]) for ch in chapters] == [("done", 2), ("pending", 0)]
+        assert app.library.pages(sid, "0001") == [1, 2]  # tout le chapitre
+        assert app.library.pages(sid, "0002") == []
+        assert app.worker.next_task() is None  # essai terminé : la série s'arrête là
+        assert c.post("/api/settings", json={"trial": False}).status_code == 200
+        run_queue(app)
+        chapters = c.get("/api/state").json()["series"][0]["chapters"]
+        assert [(ch["status"], ch["done"]) for ch in chapters] == [("done", 2)] * 2
+
+
+def test_trial_chapter_number_is_validated_and_chosen(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        for bad in (-1, 10000, "2", True, 1.5):
+            assert c.post("/api/settings", json={"trial_chapter": bad}).status_code == 400, bad
+        assert c.post("/api/settings", json={"trial_chapter": 2}).status_code == 200
+        assert json.loads((app.root / "config.json").read_text())["trial_chapter"] == 2
+        sid = add_two_chapters(c)
+        run_queue(app)
+        assert app.library.pages(sid, "0001") == []
+        assert app.library.pages(sid, "0002") == [1, 2]  # le chapitre choisi, en entier
+        assert app.library.get(sid)["chapters"][0]["status"] == "pending"
+        assert c.post("/api/settings", json={"trial_chapter": 0}).status_code == 200  # automatique
+        assert c.post("/api/settings", json={"trial_chapter": None}).status_code == 200
+        assert app.worker.next_task() is None  # le chapitre d'essai est fini : la série reste à l'arrêt
+        assert c.post("/api/settings", json={"trial": False}).status_code == 200
+        run_queue(app)
+        assert app.library.pages(sid, "0001") == [1, 2]
+
+
+def test_old_trial_page_config_and_trial_status_still_load(tmp_path, app):
+    app.config["trial_page"] = 2
+    app.save_config()
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        app.library.update(sid, "0001", status="trial", done=1)  # ancien series.json d'un essai à 1 page
+        run_queue(app)
+        assert app.library.pages(sid, "0001") == [1, 2]
+        assert app.library.get(sid)["chapters"][1]["status"] == "pending"
+        settings = c.get("/api/state").json()["settings"]
+        assert "trial_page" not in settings and settings["trial_chapter"] == 1
+
+
+def test_image_kinds_cache_and_validation(app):
+    with client(app, headers=POST) as c:
+        assert c.get("/img/x-1/0001/1").status_code == 401
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        run_queue(app)
+        url = f"/img/{sid}/0001/1"
+        final, original = c.get(url), c.get(f"{url}?k=original")
+        assert final.status_code == original.status_code == 200
+        assert final.content != original.content
+        assert final.headers["Cache-Control"] == "private, no-cache"
+        again = c.get(url, headers={"If-None-Match": final.headers["ETag"]})
+        assert again.status_code == 304 and not again.content
+        for bad in ("?k=debug", "?k=../final", "?k="):
+            assert c.get(url + bad).status_code == 400, bad
+        assert c.get(f"/img/{sid}/0001/9?k=original").status_code == 404
+        assert c.get(f"/img/{sid}/0001/1/../../x").status_code == 404
+        page = c.get(f"/api/chapter/{sid}/0001").json()["pages"][0]
+        assert page["original"] is True
+        assert set(page["blocks"][0]) >= {"id", "source", "text", "bbox", "kind", "skip"}
+
+
+def test_redo_page_deletes_and_requeues(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        run_queue(app)
+        folder = app.library.page_dir(sid, "0001", 1)
+        (folder / "debug.png").write_bytes(b"x")
+        assert c.post(f"/api/redo/{sid}/0001/1", json={}).status_code == 200
+        assert not (folder / "final.png").exists() and not (folder / "debug.png").exists()
+        assert c.get(f"/img/{sid}/0001/1").status_code == 404
+        task = app.worker.next_task()
+        assert task and task[1]["id"] == "0001" and task[1]["redo"] == 1
+        run_queue(app)
+        assert (folder / "final.png").is_file()
+        chapter = app.library.get(sid)["chapters"][0]
+        assert chapter["status"] == "done" and not chapter["redo"]
+        assert app.library.pages(sid, "0002") == []  # les autres chapitres restent intacts
+        for path in (f"/api/redo/{sid}/0001/9", f"/api/redo/{sid}/0009/1",
+                     "/api/redo/inconnue-1234/0001/1", f"/api/redo/{sid}/0001/1234"):
+            assert c.post(path, json={}).status_code == 404, path
+        assert c.post(f"/api/redo/{sid}/0001/1", json={}, headers={"X-Traduction-Webtoon": "0"}).status_code == 403
+
+
+def test_delete_series_removes_every_file(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        run_queue(app)
+        assert c.get(f"/cover/{sid}").status_code == 200  # vignette créée
+        folder = app.library.root / "library" / sid
+        assert (folder / "chapters/0001/originals").is_dir() and (folder / "cover.jpg").is_file()
+        assert c.post(f"/api/series/{sid}/delete", json={}).status_code == 200
+        assert not folder.exists()
+        assert c.post(f"/api/series/{sid}/delete", json={}).status_code == 404
+
+
+def test_reset_chapter_and_series_restart_from_scratch(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        run_queue(app)
+        lib = app.library
+        lib.update(sid, "0002", status="failed", error="boum")
+        lib.update(sid, paused=True, error="x")
+        chapter_dir = lib.chapter_dir(sid, "0001")
+        assert (chapter_dir / "pages.json").is_file()
+        assert c.post(f"/api/chapter/{sid}/0001/reset", json={}).status_code == 200
+        assert not chapter_dir.exists()
+        first = lib.get(sid)["chapters"][0]
+        assert (first["status"], first["done"], first["pages"]) == ("pending", 0, 0)
+        assert c.post(f"/api/series/{sid}/reset", json={}).status_code == 200
+        series = lib.get(sid)
+        assert [ch["status"] for ch in series["chapters"]] == ["pending", "pending"]
+        assert not series["paused"] and not series["error"]
+        assert series["chapters"][1]["error"] == ""
+        assert not (lib.root / "library" / sid / "cover.jpg").exists()
+        run_queue(app)  # tout repart de zéro (essai : le premier chapitre en entier)
+        assert lib.pages(sid, "0001") == [1, 2] and lib.pages(sid, "0002") == []
+
+
+def test_delete_chapter_keeps_it_out_of_the_queue_until_retried(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        run_queue(app)
+        assert c.post(f"/api/chapter/{sid}/0001/delete", json={}).status_code == 200
+        assert app.library.get(sid)["chapters"][0]["status"] == "removed"
+        assert not app.library.chapter_dir(sid, "0001").exists()
+        task = app.worker.next_task()
+        assert task is None or task[1]["id"] != "0001"  # pas retraduit tout seul
+        assert c.post(f"/api/chapter/{sid}/0001/retry", json={}).status_code == 200
+        assert app.library.get(sid)["chapters"][0]["status"] == "pending"
+
+
+def test_chapter_actions_are_validated(app):
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        for path in (f"/api/chapter/{sid}/0009/reset", "/api/chapter/inconnue-1234/0001/delete",
+                     f"/api/chapter/{sid}/..%2f/reset", f"/api/chapter/{sid}/0001/explose",
+                     "/api/chapter/..%2f..%2fx/0001/reset", "/api/series/inconnue-1234/reset"):
+            assert c.post(path, json={}).status_code == 404, path
+        assert c.post(f"/api/chapter/{sid}/0001/reset", json={},
+                      headers={"X-Traduction-Webtoon": "0"}).status_code == 403
+        assert app.library.get(sid)["chapters"][0]["status"] != "removed"
+
+
+def test_state_sends_only_new_activity_events(app):
+    from traduction_webtoon import activity
+    activity.events.clear()
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        run_queue(app)
+        first = c.get("/api/state").json()["activity"]
+        texts = [e["text"] for e in first["events"]]
+        assert any("Série ajoutée" in t for t in texts)
+        assert any("pages trouvées" in t for t in texts)
+        assert any(e["kind"] == "ok" and "Page 1 traduite" in e["text"] and "dur" in e
+                   for e in first["events"])
+        assert c.get(f"/api/state?since={first['last']}").json()["activity"]["events"] == []
+        c.post(f"/api/chapter/{sid}/0001/reset", json={})
+        news = c.get(f"/api/state?since={first['last']}").json()["activity"]["events"]
+        assert len(news) == 1 and "réinitialisé" in news[0]["text"]
+        # id trop grand (serveur relancé depuis) : tout est renvoyé ; valeur absurde : ignorée
+        assert c.get("/api/state?since=999999").json()["activity"]["events"]
+        assert c.get("/api/state?since=abc").status_code == 200
+
+
+def test_activity_log_is_bounded_and_thread_safe():
+    from traduction_webtoon.activity import Activity
+    log = Activity(size=5)
+    for i in range(12):
+        log.log("ok" if i % 2 else "bogus", f"e{i}", dur=1.234)
+    got = log.since(0)
+    assert [e["text"] for e in got["events"]] == [f"e{i}" for i in range(7, 12)]
+    assert got["last"] == 12 and got["events"][0]["kind"] == "ok"
+    assert log.since(10)["events"][-1]["id"] == 12
+    log.log("info", "x" * 500)
+    assert len(log.since(12)["events"][0]["text"]) <= 200
+
+
+def test_trial_ui_texts_are_per_chapter(app):
+    with client(app) as c:
+        c.get(f"/?token={app.config['token']}")
+        js = c.get("/app.js").text
+    for text in ("Mode essai : un seul chapitre par série", "Essai : traduit en entier",
+                 "Essai : en cours, page", "En attente : après l'essai", "Chapitre d'essai",
+                 "pour vérifier le résultat avant de lancer tout le reste"):
+        assert text in js, text
+    assert "page 1 seulement" not in js and "une seule page" not in js and "trial_page" not in js
+
+
+def test_step_callback_stops_a_page_once_its_series_is_deleted(app):
+    from traduction_webtoon import jobs
+    with client(app, headers=POST) as c:
+        c.get(f"/?token={app.config['token']}")
+        sid = add_two_chapters(c)
+        step = app.worker._step_for(sid)
+        step("detect")  # série présente : rien ne se passe
+        assert c.post(f"/api/series/{sid}/delete", json={}).status_code == 200
+        with pytest.raises(jobs._SeriesDeleted):
+            step("ocr")

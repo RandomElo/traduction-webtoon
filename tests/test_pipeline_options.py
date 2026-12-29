@@ -3,10 +3,10 @@
 import dataclasses
 
 import pytest
-from test_mangafr import make_page
+from test_traduction_webtoon import make_page
 
-from mangafr import pipeline
-from mangafr.models import BadRequest, Block, Page, PageDir, require
+from traduction_webtoon import pipeline
+from traduction_webtoon.models import BadRequest, Block, Page, PageDir, require
 
 
 def fake_engines(monkeypatch):

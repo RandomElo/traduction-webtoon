@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from mangafr import fetch, guard_proxy
+from traduction_webtoon import fetch, guard_proxy
 
 PUBLIC = "93.184.215.14"
 

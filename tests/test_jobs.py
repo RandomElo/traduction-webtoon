@@ -1,16 +1,18 @@
 """File de traduction : robustesse du worker, pauses, reprises et séries supprimées."""
 
+import contextlib
 import io
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
-from mangafr import jobs
-from mangafr.library import Library
-from mangafr.translate import PermanentTranslateError, TranslateError
+from traduction_webtoon import jobs
+from traduction_webtoon.library import Library
+from traduction_webtoon.translate import PermanentTranslateError, TranslateError
 
 
 class FakeFetcher:
@@ -21,6 +23,7 @@ class FakeFetcher:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     lib = Library(tmp_path)
+    monkeypatch.setenv("TRADUCTION_WEBTOON_PARALLEL", "1")  # ces tests décrivent le mode une page à la fois
     monkeypatch.setattr(jobs, "RETRY_DELAYS", ())
     monkeypatch.setattr(
         jobs, "chapter_images",
@@ -92,7 +95,12 @@ def test_permanent_error_pauses_without_sleeping(env, monkeypatch):
     lib, worker, sid = env
     monkeypatch.setattr(jobs, "RETRY_DELAYS", (3600,))
     waits = []
-    monkeypatch.setattr(worker.wake, "wait", lambda t=None: waits.append(t) or False)
+
+    @contextlib.contextmanager
+    def fake_waiter():
+        yield SimpleNamespace(wait=lambda t=None: waits.append(t) or False)
+
+    monkeypatch.setattr(worker.wake, "waiter", fake_waiter)
 
     def refused(*a, **k):
         raise PermanentTranslateError("Clé refusée")
@@ -254,3 +262,15 @@ def test_page_list_is_stored_then_reused(env, monkeypatch):
     worker.run_chapter(*worker.next_task())
     assert fetcher.gets == ["http://x/b.png"]
     assert lib.get(sid)["chapters"][0]["done"] == 2
+
+
+def test_model_is_released_once_when_the_queue_is_empty(env, monkeypatch):
+    _, worker, _ = env
+    calls = []
+    monkeypatch.setattr(jobs, "unload_ollama", lambda: calls.append(1) or True)
+    worker._release_model()  # rien n'a servi : pas d'appel
+    assert calls == []
+    worker._used_ollama = True
+    worker._release_model()
+    worker._release_model()
+    assert calls == [1]
