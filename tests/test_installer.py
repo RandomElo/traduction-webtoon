@@ -174,3 +174,12 @@ def test_sources_have_no_http_and_valid_sums():
     assert "http://" not in txt.replace("http://127.0.0.1:11434", "")
     for lang in sources.load()["tesseract"]["languages"].values():
         assert len(lang["sha256"]) == 64
+
+
+def test_parse_sums_finds_the_file_sum():
+    from tw_installer.install import parse_sums
+    good = "a" * 64
+    text = f"{'b' * 64}  autre.zip\n{good}  traduction-webtoon-windows.zip\n"
+    assert parse_sums(text, "traduction-webtoon-windows.zip") == good
+    assert parse_sums(text, "absent.zip") is None
+    assert parse_sums("rien", "x") is None

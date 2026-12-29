@@ -96,6 +96,29 @@ def run_silent(exe: Path, args: list[str], log) -> None:
         raise DownloadError(f"{exe.name} a échoué (code {r.returncode})")
 
 
+def parse_sums(text: str, name: str) -> str | None:
+    """Somme d'un fichier dans un SHA256SUMS.txt (`<somme>  <nom>`)."""
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name and len(parts[0]) == 64:
+            return parts[0].lower()
+    return None
+
+
+def release_sum(url: str, name: str, dl: Downloader, work: Path, log) -> str | None:
+    """Somme de l'application, lue dans SHA256SUMS.txt de la même release (sinon None, avec un avertissement)."""
+    sums_url = url.rsplit("/", 1)[0] + "/SHA256SUMS.txt"
+    try:
+        path = dl.download(sums_url, work / "SHA256SUMS.txt", None, None, log)
+        found = parse_sums(path.read_text("utf-8", "replace"), name)
+    except Exception as exc:  # noqa: BLE001 - l'absence de somme ne bloque pas l'installation
+        log(f"SHA256SUMS.txt illisible ({exc})")
+        found = None
+    log("Somme de l'application vérifiée avec SHA256SUMS.txt" if found
+        else "Somme de l'application introuvable : pas de vérification")
+    return found
+
+
 def install_item(item: Item, src: dict, dl: Downloader, work: Path, on_progress, log, state) -> None:
     """Installe un élément. `state` sert à retrouver Ollama et Tesseract déjà présents."""
     if item.id == "model":
@@ -105,7 +128,10 @@ def install_item(item: Item, src: dict, dl: Downloader, work: Path, on_progress,
         pull_model(src["ollama"]["api"], item.model, on_progress, dl.cancel, log)
         return
     name = safe_filename(item.url.rsplit("/", 1)[-1])
-    path = dl.download(item.url, work / name, item.sha256, on_progress, log)
+    sha256 = item.sha256
+    if sha256 is None and item.id == "app":
+        sha256 = release_sum(item.url, name, dl, work, log)
+    path = dl.download(item.url, work / name, sha256, on_progress, log)
     if item.id == "app":
         dest = local_programs() / src["install"]["app_dir"]
         dest.mkdir(parents=True, exist_ok=True)

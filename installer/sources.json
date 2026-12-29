@@ -1,22 +1,22 @@
 {
   "app": {
     "name": "Traduction Webtoon",
-    "version": "0.3.0",
+    "version": "1.0.2",
     "url": "https://github.com/RandomElo/traduction-webtoon/releases/latest/download/traduction-webtoon-windows.zip",
     "sha256": null,
     "size_mb": 450,
     "exe": "traduction-webtoon/traduction-webtoon.exe"
   },
   "ollama": {
-    "url": "https://ollama.com/download/OllamaSetup.exe",
-    "sha256": null,
-    "size_mb": 1800,
+    "url": "https://github.com/ollama/ollama/releases/download/v0.40.26/OllamaSetup.exe",
+    "sha256": "c9863bd8abebee1edc956b10513ee80e553e8a9e23c23b3b2ba342e9d4ffcd66",
+    "size_mb": 2010,
     "silent_args": ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES"],
     "api": "http://127.0.0.1:11434"
   },
   "tesseract": {
-    "url": "https://digi.bib.uni-mannheim.de/tesseract/tesseract-ocr-w64-setup-5.5.0.20241111.exe",
-    "sha256": null,
+    "url": "https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe",
+    "sha256": "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9",
     "size_mb": 48,
     "silent_args": ["/S"],
     "dir_arg": "/D=",
