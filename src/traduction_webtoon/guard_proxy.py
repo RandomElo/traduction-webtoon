@@ -2,11 +2,14 @@
 
 Chromium lui confie toutes ses connexions : chaque nom est résolu une seule fois ici, refusé
 s'il pointe vers une adresse non publique (DNS rebinding compris), puis la connexion est faite
-vers l'adresse vérifiée. Seulement la bibliothèque standard.
+vers l'adresse vérifiée. Si l'utilisateur a un proxy (HTTPS_PROXY), la connexion passe par lui
+avec un tunnel CONNECT vers cette même adresse : il ne résout donc jamais le nom lui-même.
+Seulement la bibliothèque standard.
 """
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import logging
 import select
@@ -14,7 +17,7 @@ import socket
 import socketserver
 import threading
 from collections.abc import Iterator
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from .fetch import FetchError, resolve_public
 
@@ -68,8 +71,8 @@ class _Handler(socketserver.BaseRequestHandler):
                 [f"{method} {path} {version}".encode("latin-1"), *kept, b"Connection: close"]
             ) + b"\r\n\r\n" + rest
         try:
-            upstream = socket.create_connection((resolve_public(host.strip("[]"), int(port)),
-                                                 int(port)), timeout=10)
+            address = resolve_public(host.strip("[]"), int(port))
+            upstream = self._connect(address, int(port))
         except FetchError as exc:
             log.warning("Connexion du navigateur refusée vers %s : %s", host, exc)
             return self._reply(b"403 Forbidden")
@@ -81,6 +84,32 @@ class _Handler(socketserver.BaseRequestHandler):
             else:
                 upstream.sendall(first)
             self._pipe(upstream)
+
+    def _connect(self, address: str, port: int) -> socket.socket:
+        """Connexion à l'adresse vérifiée, directe ou à travers le proxy de l'utilisateur."""
+        parent = self.server.upstream
+        if parent is None:
+            return socket.create_connection((address, port), timeout=10)
+        target = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+        request = [f"CONNECT {target} HTTP/1.1", f"Host: {target}"]
+        if parent.username:
+            secret = f"{unquote(parent.username)}:{unquote(parent.password or '')}".encode()
+            request.append(f"Proxy-Authorization: Basic {base64.b64encode(secret).decode()}")
+        sock = socket.create_connection((parent.hostname, parent.port or 80), timeout=10)
+        try:
+            sock.sendall(("\r\n".join(request) + "\r\n\r\n").encode("latin-1"))
+            answer = b""
+            while b"\r\n\r\n" not in answer:  # rien d'autre n'arrive avant qu'on parle
+                chunk = sock.recv(4096)
+                if not chunk or len(answer) > MAX_HEAD:
+                    raise OSError("réponse du proxy incomplète")
+                answer += chunk
+            if answer.split(b" ", 2)[1:2] != [b"200"]:
+                raise OSError(f"le proxy refuse la connexion : {answer.splitlines()[0]!r}")
+        except BaseException:
+            sock.close()
+            raise
+        return sock
 
     def _pipe(self, upstream: socket.socket) -> None:
         pair = {self.request: upstream, upstream: self.request}
@@ -99,15 +128,18 @@ class _Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self) -> None:
+    def __init__(self, upstream: SplitResult | None = None) -> None:
+        self.upstream = upstream
         super().__init__(("127.0.0.1", 0), _Handler)
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
 
 @contextlib.contextmanager
-def running() -> Iterator[str]:
-    """Démarre le proxy le temps du bloc et donne son adresse (http://127.0.0.1:port)."""
-    server = _Server()
+def running(upstream: str | None = None) -> Iterator[str]:
+    """Démarre le proxy le temps du bloc et donne son adresse (http://127.0.0.1:port).
+
+    `upstream` : proxy de l'utilisateur (http://[nom:mot-de-passe@]hôte:port)."""
+    server = _Server(urlsplit(upstream) if upstream else None)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"

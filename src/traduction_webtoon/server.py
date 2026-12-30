@@ -25,7 +25,7 @@ from . import activity, browser, config, hardware, logs, progress, services, wor
 from .crawler import Fetcher
 from .fetch import FetchError
 from .jobs import Worker
-from .library import Library, write_json
+from .library import Library, light_variant, write_json
 from .models import BadRequest, PageDir
 from .ollama import ollama_installed, translator_status
 
@@ -330,6 +330,7 @@ CSP = (
 class Handler(BaseHTTPRequestHandler):
     server_version = "traduction-webtoon"
     new_cookie: str | None = None
+    session_token: str | None = None  # jeton présenté par la requête, une fois accepté
     # Délai par lecture ou écriture sur la socket : coupe les connexions muettes.
     # Un long téléchargement n'est pas coupé tant que le client continue de lire.
     timeout = SOCKET_TIMEOUT
@@ -366,6 +367,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Frame-Options", "DENY")
+        headers = list(headers)
+        # Chaque requête acceptée prolonge le cookie (1 h sur le réseau local) : pas de refus en
+        # pleine lecture. Jamais avec un jeton remplacé entre-temps, ni par-dessus un nouveau.
+        token = self.session_token
+        if token and self._valid(token) and all(key != "Set-Cookie" for key, _ in headers):
+            headers.append(("Set-Cookie", self.app.cookie_header(token)))
         for key, value in headers:
             self.send_header(key, value)
         self.end_headers()
@@ -384,6 +391,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check(self) -> bool:
         """Hôte attendu (anti DNS rebinding) puis jeton."""
+        self.session_token = None
         hosts = {f"127.0.0.1:{self.app.port}", f"localhost:{self.app.port}"}
         if self.app.lan_address:
             hosts.add(f"{self.app.lan_address}:{self.app.port}")
@@ -401,6 +409,7 @@ class Handler(BaseHTTPRequestHandler):
         except CookieError:
             jar = SimpleCookie()
         if COOKIE in jar and self._valid(jar[COOKIE].value):
+            self.session_token = jar[COOKIE].value
             return True
         log.warning("Accès refusé à %s", self.client_address[0])
         time.sleep(BAD_TOKEN_DELAY)
@@ -490,14 +499,20 @@ class Handler(BaseHTTPRequestHandler):
         folder = PageDir(self.app.library.page_dir(m[1], m[2], int(m[3])))
         image = folder.original if kind == "original" else folder.final
         info = image.stat()  # FileNotFoundError -> 404
+        ctype, extra = "image/png", []
+        if not self._is_local():  # téléphone : image allégée s'il la lit
+            extra = [("Vary", "Accept")]
+            if "image/webp" in self.headers.get("Accept", "") and (light := light_variant(image)):
+                image, ctype = light, "image/webp"
+                info = image.stat()
         etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}"'
         # Adresse versionnée (?v=) : l'image ne change pas sous cette adresse, le navigateur la garde.
         control = "private, max-age=31536000, immutable" if "v" in query else "private, no-cache"
-        headers = [("ETag", etag), ("Cache-Control", control)]
+        headers = [("ETag", etag), ("Cache-Control", control), *extra]
         if self.headers.get("If-None-Match") == etag:
             self._send(304, headers=headers)
             return
-        self._send(200, image.read_bytes(), "image/png", headers)
+        self._send(200, image.read_bytes(), ctype, headers)
 
     def _get_cbz(self, m: re.Match[str]) -> None:
         lib = self.app.library

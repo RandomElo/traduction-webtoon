@@ -58,23 +58,22 @@ def test_two_pages_overlap_and_numbering_is_kept(tmp_path, monkeypatch):
     lib, worker, sid = make_env(tmp_path, monkeypatch)
     live, peak, order = [], [0], []
     guard = threading.Lock()
+    # Chaque page attend sa voisine : la preuve du chevauchement ne dépend pas de la charge du PC.
+    pair = threading.Barrier(2)
 
     def slow(image, url, folder, **kwargs):
         with guard:
             live.append(url)
             peak[0] = max(peak[0], len(live))
-        time.sleep(0.15)
+        pair.wait(10)
         ok_process(image, url, folder)
         with guard:
             live.remove(url)
             order.append((url, folder.name))
 
     monkeypatch.setattr(jobs, "process_image", slow)
-    start = time.monotonic()
     worker.run_chapter(*worker.next_task())
-    elapsed = time.monotonic() - start
     assert peak[0] == 2
-    assert elapsed < 6 * 0.15 * 0.8  # nettement moins que six pages l'une après l'autre
     c = chapter(lib, sid)
     assert c["status"] == "done" and c["done"] == 6
     for url, folder in order:  # chaque page reste dans le dossier de son numéro

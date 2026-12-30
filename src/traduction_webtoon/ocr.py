@@ -16,13 +16,15 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
-import cv2
 import httpx
-import numpy as np
 from PIL import Image, ImageOps
 
 from . import config, ollama
+from .lazy import LazyModule
 from .translate_lines import parse_numbered_lines
+
+cv2 = LazyModule("cv2")
+np = LazyModule("numpy")
 
 log = logging.getLogger(__name__)
 

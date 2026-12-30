@@ -12,17 +12,19 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import cv2
-import numpy as np
 from PIL import Image
 
 from . import config, ocr, ollama, translate
 from . import detect as det
 from .erase import erase
 from .fetch import load_page
+from .lazy import LazyModule
 from .logs import timed
 from .models import TRANSLATORS, Block, Page, PageDir
 from .typeset import typeset
+
+cv2 = LazyModule("cv2")
+np = LazyModule("numpy")
 
 log = logging.getLogger(__name__)
 

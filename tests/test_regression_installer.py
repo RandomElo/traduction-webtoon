@@ -61,7 +61,6 @@ def test_install_app_with_the_release_sum(tmp_path):
     assert (dest / "traduction-webtoon" / "traduction-webtoon.exe").is_file()
 
 
-@pytest.mark.xfail(strict=True, reason="TW2 : sans somme SHA-256, l'installeur doit refuser le zip")
 def test_app_without_any_sum_is_refused(tmp_path):
     name = SRC["app"]["url"].rsplit("/", 1)[-1]
     with pytest.raises(download.DownloadError):
@@ -103,7 +102,6 @@ def test_model_pull_refuses_a_remote_api(api):
         install.pull_model(api, "m", None, threading.Event())
 
 
-@pytest.mark.xfail(strict=True, reason="TW-D20 : le préfixe « http://localhost » accepte localhost.evil.test")
 def test_model_pull_parses_the_host(monkeypatch):
     class Reached(Exception):
         pass

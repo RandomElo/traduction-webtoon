@@ -1,6 +1,8 @@
 """Mise en cache de l'état, lecteur sans ouverture des images, plafonds du navigateur."""
 
 import json
+import subprocess
+import sys
 
 import httpx
 from PIL import Image
@@ -79,3 +81,10 @@ def test_browser_keeps_images_within_caps(monkeypatch):
     assert browser._keep(images, "c", b"12")
     assert not browser._keep(images, "d", b"")  # plus de place pour le nombre
     assert sorted(images) == ["a", "b", "c"]
+
+
+def test_opening_the_application_does_not_load_the_image_libraries():
+    code = ("import sys, traduction_webtoon.app, traduction_webtoon.cli; "
+            "print(sorted({'cv2', 'numpy', 'onnxruntime', 'playwright', 'ctranslate2'} & set(sys.modules)))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "[]"

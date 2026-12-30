@@ -47,14 +47,16 @@ traduction-webtoon-app
 
 - La traduction avec Ollama tourne sur votre PC : rien n'est envoyé ailleurs.
 - Aucun modèle de langage chez un fournisseur. Google Traduction n'est utilisé que si vous le choisissez.
-- L'installeur ne télécharge qu'en HTTPS, vérifie les sommes SHA-256 connues et vous dit celles qui manquent.
+- L'installeur ne télécharge qu'en HTTPS et vérifie les sommes SHA-256 connues. Sans somme, l'application n'est pas installée.
+- Le téléphone joint le PC sans chiffrement : à réserver à un réseau de confiance. Le lien change à chaque activation, et l'effacement se fait depuis le PC.
 - Aucun captcha ni paiement n'est contourné, et `robots.txt` est respecté.
 
 <details>
 <summary>Pour les développeurs</summary>
 
 ```
-pip install -e '.[dev]'
+pip install --require-hashes -r requirements.lock -r requirements-dev.lock
+pip install --no-deps --no-build-isolation -e .
 ruff check . && pytest -q
 ```
 

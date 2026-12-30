@@ -7,8 +7,8 @@ import logging
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
-from .. import guard_proxy
-from ..fetch import check_url, proxy_from_env
+from .. import config, guard_proxy
+from ..fetch import check_url
 from .capture import _keep
 
 if TYPE_CHECKING:
@@ -20,6 +20,8 @@ log = logging.getLogger("traduction_webtoon.browser")
 MAX_RELAY_BYTES = 60 * 1024 * 1024  # une réponse plus grosse n'est pas relayée à la page
 MAX_REDIRECTS = 6  # redirections suivies (et vérifiées une à une) pour une requête de la page
 FETCH_TIMEOUT_MS = 30_000  # une requête relayée par le garde
+
+
 
 def _guard(route: Route, allow_private: bool, images: dict[str, bytes]) -> None:
     request = route.request
@@ -53,13 +55,21 @@ def _guard(route: Route, allow_private: bool, images: dict[str, bytes]) -> None:
 
 @contextlib.contextmanager
 def _guard_proxy(allow_private: bool):
-    """Proxy de garde pour tout le trafic du navigateur, sauf en mode privé voulu ou derrière
-    le proxy de l'utilisateur (c'est lui qui se connecte alors)."""
-    if allow_private or proxy_from_env():
+    """Proxy de garde pour tout le trafic du navigateur, sauf en mode privé voulu.
+
+    Avec un proxy utilisateur (http), le garde se place devant lui : la vérification reste faite."""
+    if allow_private:
         yield None
-    else:
-        with guard_proxy.running() as address:
-            yield address
+        return
+    upstream = config.https_proxy()
+    if upstream and "://" not in upstream:
+        upstream = f"http://{upstream}"
+    if upstream and not upstream.startswith("http://"):
+        log.warning("Proxy non http : le navigateur le joint directement, sans contrôle d'adresse.")
+        yield None
+        return
+    with guard_proxy.running(upstream) as address:
+        yield address
 
 def _watch(context: Any, allow_private: bool, images: dict[str, bytes], visible: bool) -> None:
     """Pose les vérifications de chaque requête de la page (et refuse les WebSocket)."""

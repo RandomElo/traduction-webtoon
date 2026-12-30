@@ -175,8 +175,9 @@ class Downloader:
         try:
             resp = self._opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as e:
-            if e.code == 416 and have:  # déjà complet
-                return
+            if e.code == 416 and have:  # reprise impossible : le morceau gardé n'est pas fiable
+                part.unlink(missing_ok=True)
+                raise DownloadError(f"Reprise refusée par le serveur pour {url}") from e
             raise
         with resp:
             if resp.status == 206:

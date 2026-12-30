@@ -227,24 +227,24 @@ def test_watch_headless_goes_through_the_guard(checked):
     assert route.fetched == ["https://a.test/"]
 
 
-def test_guard_proxy_is_off_for_private_mode_or_user_proxy(monkeypatch):
+def test_guard_proxy_stays_in_front_of_the_user_proxy(monkeypatch):
     started = []
 
     @contextlib.contextmanager
-    def running():
-        started.append(1)
+    def running(upstream=None):
+        started.append(upstream)
         yield "http://127.0.0.1:1"
 
     monkeypatch.setattr(browser.guard_proxy, "running", running)
-    monkeypatch.setattr(browser.guard, "proxy_from_env", lambda: None)
+    monkeypatch.setattr(browser.config, "https_proxy", lambda: None)
     with browser._guard_proxy(True) as guard:
         assert guard is None
     with browser._guard_proxy(False) as guard:
         assert guard == "http://127.0.0.1:1"
-    monkeypatch.setattr(browser.guard, "proxy_from_env", lambda: "http://proxy:3128")
+    monkeypatch.setattr(browser.config, "https_proxy", lambda: "proxy:3128")
     with browser._guard_proxy(False) as guard:
-        assert guard is None
-    assert started == [1]
+        assert guard == "http://127.0.0.1:1"
+    assert started == [None, "http://proxy:3128"]
 
 
 # --- lancement ----------------------------------------------------------------------------

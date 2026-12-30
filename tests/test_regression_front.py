@@ -168,3 +168,14 @@ def test_api_sends_the_custom_header_on_post():
     assert.strictEqual(sent[0][1].method, "POST");
     assert.strictEqual(sent[1][1].method, undefined);
     """)
+
+
+def test_nothing_is_polled_while_the_tab_is_hidden():
+    run("""
+    sent.length = 0;
+    const tick = visible(refresh);
+    document.hidden = true; tick();
+    assert.strictEqual(sent.length, 0);
+    document.hidden = false; tick();
+    assert.strictEqual(sent.length, 1);
+    """)

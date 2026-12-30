@@ -3,7 +3,9 @@ plugins {
 }
 
 // Version automatique : 0.3.<nombre de commits>, code = minutes depuis le 2026-01-01 UTC.
-def commits = "git rev-list --count HEAD".execute(null, rootDir).text.trim() ?: "0"
+// Décalage : commits regroupés avant le push du 2026-12-30 (jamais de version en arrière).
+def sortieGit = "git rev-list --count HEAD".execute(null, rootDir).text.trim()
+def commits = sortieGit ? sortieGit.toInteger() + 21 : 0
 def minutes = ((System.currentTimeMillis() / 1000 as long) - 1767225600L).intdiv(60L) as int
 
 android {

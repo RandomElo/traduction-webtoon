@@ -183,3 +183,11 @@ def test_parse_sums_finds_the_file_sum():
     assert parse_sums(text, "traduction-webtoon-windows.zip") == good
     assert parse_sums(text, "absent.zip") is None
     assert parse_sums("rien", "x") is None
+
+
+def test_refused_resume_is_an_error_and_drops_the_partial_file(server, tmp_path):
+    (tmp_path / "f.bin.part").write_bytes(DATA + b"reste")
+    d = dlm.Downloader(allow_loopback_http=True)
+    with pytest.raises(dlm.DownloadError, match="Reprise refusée"):
+        d.download(server + "/f", tmp_path / "f.bin")
+    assert not (tmp_path / "f.bin.part").exists() and not (tmp_path / "f.bin").exists()

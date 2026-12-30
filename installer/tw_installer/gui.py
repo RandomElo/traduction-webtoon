@@ -126,7 +126,8 @@ class App:
         self.dl.stop()
 
     def work(self, chosen: list[Item]) -> None:
-        work_dir = Path(tempfile.gettempdir()) / "traduction-webtoon-installeur"  # reprise possible
+        # Dossier neuf à chaque exécution : aucun reste d'un essai précédent n'est réutilisé.
+        work_dir = Path(tempfile.mkdtemp(prefix="traduction-webtoon-installeur-"))
         results: list[tuple[str, str]] = []
         for it in chosen:
             self.q.put(("text", it.id, "Téléchargement..."))

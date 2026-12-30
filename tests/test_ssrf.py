@@ -103,3 +103,32 @@ def test_redirect_without_destination_is_a_clear_refusal():
     transport = httpx.MockTransport(lambda request: httpx.Response(302))
     with httpx.Client(transport=transport) as client, pytest.raises(FetchError, match="sans destination"):
         fetch.http_get(client, "https://example.org/a", True)
+
+
+def test_behind_a_user_proxy_the_tunnel_targets_the_checked_address(monkeypatch):
+    received = []
+    upstream = socket.socket()
+    upstream.bind(("127.0.0.1", 0))
+    upstream.listen()
+
+    def proxy():
+        conn, _ = upstream.accept()
+        with conn:
+            received.append(conn.recv(4096))
+            conn.sendall(b"HTTP/1.1 200 ok\r\n\r\n")
+            received.append(conn.recv(4096))
+
+    thread = threading.Thread(target=proxy, daemon=True)
+    thread.start()
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, *a, **k: answer(PUBLIC) if host == "site.test" else real(host, *a, **k))
+    with guard_proxy.running(f"http://u:p@127.0.0.1:{upstream.getsockname()[1]}") as address, \
+            socket.create_connection(("127.0.0.1", int(address.rsplit(":", 1)[1]))) as client:
+        client.sendall(b"CONNECT site.test:443 HTTP/1.1\r\n\r\n")
+        assert b"200" in client.recv(100)
+        client.sendall(b"bonjour")
+        thread.join(5)
+    upstream.close()
+    assert received[0].startswith(f"CONNECT {PUBLIC}:443 ".encode())
+    assert b"Proxy-Authorization: Basic dTpw" in received[0] and received[1] == b"bonjour"

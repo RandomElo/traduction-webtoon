@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import cv2
-import numpy as np
-
+from .lazy import LazyModule
 from .models import Block
+
+cv2 = LazyModule("cv2")
+np = LazyModule("numpy")
 
 
 def _gradient_fill(out, gray, mask, region, bbox, kernel) -> np.ndarray | None:

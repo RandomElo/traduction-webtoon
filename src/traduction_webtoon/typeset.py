@@ -6,11 +6,13 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
 import pyphen
 from PIL import Image, ImageDraw, ImageFont
 
+from .lazy import LazyModule
 from .models import Block
+
+np = LazyModule("numpy")
 
 FONT = Path(__file__).parent / "fonts" / "ComicNeue-Bold.ttf"
 NBSP = "\u00a0"

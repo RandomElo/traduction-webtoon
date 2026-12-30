@@ -9,12 +9,14 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
-import cv2
 import httpx
-import numpy as np
 
 from . import config
 from .config import cache_dir
+from .lazy import LazyModule
+
+cv2 = LazyModule("cv2")
+np = LazyModule("numpy")
 
 CTD_URL = (
     "https://github.com/zyddnys/manga-image-translator/releases/download/"

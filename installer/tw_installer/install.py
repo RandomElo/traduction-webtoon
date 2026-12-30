@@ -8,6 +8,7 @@ import time
 import urllib.request
 import zipfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .detect import local_programs
 from .download import Cancelled, Downloader, DownloadError, Progress, safe_filename
@@ -48,7 +49,8 @@ def make_shortcuts(exe: Path, name: str) -> None:
 
 def pull_model(api: str, model: str, on_progress, cancel, log=print) -> None:
     """ollama pull via l'API locale : flux JSON, une ligne par évènement."""
-    if not api.startswith(("http://127.0.0.1", "http://localhost")):
+    parts = urlparse(api)
+    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1"):
         raise DownloadError("L'API d'Ollama doit être locale")
     req = urllib.request.Request(api + "/api/pull", data=json.dumps({"model": model}).encode(),
                                  headers={"Content-Type": "application/json"})
@@ -106,16 +108,14 @@ def parse_sums(text: str, name: str) -> str | None:
 
 
 def release_sum(url: str, name: str, dl: Downloader, work: Path, log) -> str | None:
-    """Somme de l'application, lue dans SHA256SUMS.txt de la même release (sinon None, avec un avertissement)."""
+    """Somme de l'application, lue dans SHA256SUMS.txt de la même release (None si introuvable)."""
     sums_url = url.rsplit("/", 1)[0] + "/SHA256SUMS.txt"
     try:
         path = dl.download(sums_url, work / "SHA256SUMS.txt", None, None, log)
         found = parse_sums(path.read_text("utf-8", "replace"), name)
-    except Exception as exc:  # noqa: BLE001 - l'absence de somme ne bloque pas l'installation
+    except (DownloadError, OSError) as exc:
         log(f"SHA256SUMS.txt illisible ({exc})")
-        found = None
-    log("Somme de l'application vérifiée avec SHA256SUMS.txt" if found
-        else "Somme de l'application introuvable : pas de vérification")
+        return None
     return found
 
 
@@ -131,6 +131,8 @@ def install_item(item: Item, src: dict, dl: Downloader, work: Path, on_progress,
     sha256 = item.sha256
     if sha256 is None and item.id == "app":
         sha256 = release_sum(item.url, name, dl, work, log)
+        if not sha256:
+            raise DownloadError(f"Somme SHA-256 introuvable pour {name} : installation refusée")
     path = dl.download(item.url, work / name, sha256, on_progress, log)
     if item.id == "app":
         dest = local_programs() / src["install"]["app_dir"]

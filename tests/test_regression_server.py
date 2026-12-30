@@ -11,6 +11,7 @@ import threading
 
 import httpx
 import pytest
+from PIL import Image
 
 from traduction_webtoon import logs, ollama, services
 from traduction_webtoon import server as server_module
@@ -465,3 +466,34 @@ def test_erasing_is_reserved_to_the_pc(lan, app):
             assert phone.post(path, json={}).status_code == 403, path
         assert phone.post(f"/api/series/{sid}/pause", json={}).status_code == 200
     assert app.library.get(sid)["chapters"][0]["status"] == "pending"
+
+
+def test_the_phone_gets_a_lighter_image_and_the_pc_the_original(lan, app):
+    sid = add(app)
+    folder = app.library.page_dir(sid, "0001", 1)
+    folder.mkdir(parents=True)
+    Image.effect_noise((200, 300), 40).convert("RGB").save(folder / "final.png")
+    url, accept = f"/img/{sid}/0001/1", {"Accept": "image/webp,*/*"}
+    with connect(app) as pc:
+        assert pc.get(url, headers=accept).headers["content-type"] == "image/png"
+    with connect(app, PHONE, PHONE) as phone:
+        light = phone.get(url, headers=accept)
+        assert light.headers["content-type"] == "image/webp" and light.headers["vary"] == "Accept"
+        assert len(light.content) < (folder / "final.png").stat().st_size
+        assert phone.get(url).headers["content-type"] == "image/png"
+        again = phone.get(url, headers=accept | {"If-None-Match": light.headers["etag"]})
+        assert again.status_code == 304
+        Image.new("RGB", (10, 20000)).save(folder / "final.png")  # trop haute pour le WebP
+        assert phone.get(url, headers=accept).headers["content-type"] == "image/png"
+
+
+def test_each_accepted_request_renews_the_phone_cookie(lan, app):
+    with connect(app, PHONE, PHONE) as phone:
+        for path in ("/api/state", "/app.js", "/nope"):
+            cookie = phone.get(path).headers["set-cookie"]
+            assert f"{COOKIE}={app.config['token']};" in cookie and "Max-Age=3600" in cookie, path
+        refused = phone.get("/api/state", headers={"Cookie": f"{COOKIE}=faux"})
+        assert refused.status_code == 401 and "set-cookie" not in refused.headers
+    with connect(app) as pc:  # fermeture du réseau local : seul le nouveau jeton est posé
+        reply = pc.post("/api/settings", json={"lan": False})
+        assert reply.headers.get_list("set-cookie") == [app.cookie_header(app.config["token"])]

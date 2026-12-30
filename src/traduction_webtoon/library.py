@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -35,6 +36,33 @@ def write_json(path: Path, data: dict) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+WEBP_MAX_SIDE = 16383  # limite du format : au-delà (très long ruban), l'image reste en PNG
+WEBP_QUALITY = 85
+
+
+def light_variant(image: Path) -> Path | None:
+    """Copie WebP d'une page, bien plus légère pour le téléphone, gardée à côté du PNG.
+
+    None si l'image ne tient pas dans ce format. FileNotFoundError si la page n'existe pas."""
+    source = image.stat()
+    light = image.with_suffix(".webp")
+    with contextlib.suppress(OSError):
+        if light.stat().st_mtime_ns >= source.st_mtime_ns:
+            return light
+    with Image.open(image) as img:
+        if max(img.size) > WEBP_MAX_SIDE:
+            return None
+        fd, tmp = tempfile.mkstemp(dir=image.parent, prefix=light.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as out:
+                img.convert("RGB").save(out, "WEBP", quality=WEBP_QUALITY)
+            os.replace(tmp, light)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    return light
 
 
 def series_id(url: str, title: str) -> str:

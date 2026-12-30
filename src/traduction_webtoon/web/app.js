@@ -834,7 +834,7 @@ async function refresh() {
     paint(false);
     // Pendant une lecture, on rafraîchit chaque seconde pour suivre les étapes.
     const active = state.work || (state.progress && state.progress.stage !== "error");
-    if (active && !fastRefresh) {
+    if (active && !fastRefresh && !document.hidden) {
       fastRefresh = setTimeout(() => { fastRefresh = null; refresh(); }, 1000);
     }
   } catch (error) { fail(error); }
@@ -843,5 +843,8 @@ async function refresh() {
 activityParts();
 addEventListener("hashchange", navigate);
 refresh().then(navigate);  // en cas d'échec, la boucle réessaie
-setInterval(refresh, 2500);
-setInterval(updateWork, 1000);
+// Onglet caché : plus aucune requête ; au retour, l'état est relu tout de suite.
+const visible = task => () => { if (!document.hidden) task(); };
+setInterval(visible(refresh), 2500);
+setInterval(visible(updateWork), 1000);
+addEventListener("visibilitychange", visible(refresh));
