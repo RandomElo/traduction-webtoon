@@ -40,6 +40,17 @@ def data_dir() -> Path:
     return _migrate(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / _NEW_NAME)
 
 
+def private_dir(path: Path) -> Path:
+    """Crée le dossier s'il manque et le réserve au compte courant (sans effet sous Windows)."""
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            path.chmod(0o700)
+        except OSError as exc:  # dossier partagé ou système de fichiers sans droits
+            log.warning("Droits du dossier %s inchangés : %s", path, exc)
+    return path
+
+
 def cache_dir() -> Path:
     """Dossier du modèle de détection téléchargé."""
     if custom := os.environ.get("TRADUCTION_WEBTOON_CACHE"):

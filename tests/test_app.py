@@ -181,7 +181,8 @@ def test_lan_off_rotates_token_and_cookie_lasts_30_days(app, monkeypatch):
         assert "Max-Age=2592000" in cookie
         assert c.post("/api/settings", json={"lan": True}).status_code == 200
         assert app.lan_address == "127.0.0.2"
-        assert app.config["token"] == old
+        assert app.config["token"] != old  # jeton neuf à l'ouverture du réseau local
+        old = app.config["token"]
         reply = c.post("/api/settings", json={"lan": False})
         assert reply.status_code == 200
         new = app.config["token"]

@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
@@ -26,12 +27,15 @@ ID_RE = re.compile(r"^[a-z0-9-]{1,80}$")
 
 def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    # Créé directement en 0600 (sans effet sous Windows) : jamais lisible par les autres, même un instant.
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(data, ensure_ascii=False, indent=2))
-    os.replace(tmp, path)
+    # Temporaire unique (deux écrivains ne se mélangent pas), créé directement en 0600.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=2))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def series_id(url: str, title: str) -> str:

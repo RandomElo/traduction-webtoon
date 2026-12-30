@@ -156,7 +156,7 @@ function libraryView() {
       h("div", {class: "book"},
         h("a", {href: `#/s/${s.id}`}, cover(s), h("h3", {}, s.title), meter(s),
           h("p", {class: "label"}, `${doneCount(s)} / ${plural(s.chapters.length, "chapitre")}`)),
-        h("button", {class: "more", type: "button", "aria-label": `Actions : ${s.title}`,
+        state.settings.local && h("button", {class: "more", type: "button", "aria-label": `Actions : ${s.title}`,
           title: "Réinitialiser ou supprimer", onclick: () => seriesMenu(s)}, "\u22EF"))))
     : h("div", {class: "empty"},
         h("p", {}, "Rien sur l'étagère. Collez le lien d'une série libre de droits : " +
@@ -223,8 +223,9 @@ function seriesView(id) {
           series.paused ? "Reprendre" : "Pause"),
         series.chapters.some(c => c.status === "failed") &&
           h("button", {class: "quiet", onclick: () => act("resume")}, "Réessayer les échecs"),
-        h("button", {class: "quiet", onclick: () => askResetSeries(series)}, "Réinitialiser"),
-        h("button", {class: "quiet danger", onclick: () => askDeleteSeries(series)},
+        state.settings.local && h("button", {class: "quiet", onclick: () => askResetSeries(series)},
+          "Réinitialiser"),
+        state.settings.local && h("button", {class: "quiet danger", onclick: () => askDeleteSeries(series)},
           "Supprimer la série")))),
       h("ol", {class: "toc"}, series.chapters.map((c, i) => {
         const [text, tone, why] = chapterLine(series, c);
@@ -238,7 +239,7 @@ function seriesView(id) {
               "Réessayer"),
             c.status === "removed" && h("button", {class: "btn small", onclick: () => chapterAct(c, "retry")},
               "Retraduire"),
-            h("button", {class: "more inline", type: "button", "aria-label": `Actions : ${c.title}`,
+            state.settings.local && h("button", {class: "more inline", type: "button", "aria-label": `Actions : ${c.title}`,
               title: "Réinitialiser ou supprimer", onclick: () => chapterMenu(series, c)}, "\u22EF")));
       }))),
   ];
@@ -289,7 +290,7 @@ function addView() {
         h("h2", {}, preview.title),
         h("div", {class: "picks"}, preview.chapters.map((c, i) =>
           h("label", {class: "check"}, boxes[i], c.title))),
-        h("div", {class: "actions", style: "margin-bottom:18px"},
+        h("div", {class: "actions picks-actions"},
           h("button", {class: "quiet", type: "button",
             onclick: () => boxes.forEach(b => b.checked = true)}, "Tout cocher"),
           h("button", {class: "quiet", type: "button",
@@ -345,7 +346,7 @@ function settingsView() {
     s.local ? [
       h("label", {class: "check"}, lan, h("span", {}, "Autoriser le téléphone. ",
         "Réseau de confiance uniquement : la connexion n'est pas chiffrée.")),
-      s.phone_url && h("div", {}, h("p", {class: "label", style: "margin-top:18px"},
+      s.phone_url && h("div", {}, h("p", {class: "label phone-label"},
         "Lien à saisir dans l'application Android"), h("code", {class: "url"}, s.phone_url)),
     ] : h("p", {}, "Les autres réglages se changent depuis le PC.")),
     s.local && logsBox()];

@@ -94,9 +94,11 @@ def _get(client, url: str, allow_private: bool, referer: str | None = None):
     for _ in range(MAX_REDIRECTS + 1):
         check_url(url, allow_private)
         with client.stream("GET", url, headers=headers) as resp:
-            if resp.is_redirect:
-                log.debug("%s redirige vers %s", url, resp.headers["location"])
-                url = urljoin(url, resp.headers["location"])
+            if 300 <= resp.status_code < 400:
+                if not (location := resp.headers.get("location")):
+                    raise FetchError(f"Redirection sans destination pour {url}", resp.status_code)
+                log.debug("%s redirige vers %s", url, location)
+                url = urljoin(url, location)
                 continue
             if resp.status_code != 200:
                 log.debug("HTTP %s pour %s", resp.status_code, url)

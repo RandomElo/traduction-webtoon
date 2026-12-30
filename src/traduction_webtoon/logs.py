@@ -13,6 +13,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import __version__
+from .config import private_dir
 
 ROOT = logging.getLogger("traduction_webtoon")
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s [%(threadName)s] %(message)s"
@@ -58,7 +59,8 @@ def setup(data_dir: Path | None = None, verbose: bool = False) -> None:
         return
     try:
         path = log_file(data_dir)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(data_dir)
+        private_dir(path.parent)
         file = RotatingFileHandler(
             path, maxBytes=MAX_BYTES, backupCount=BACKUPS, encoding="utf-8"
         )

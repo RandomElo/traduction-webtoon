@@ -456,6 +456,18 @@ class Worker(threading.Thread):
             return False
         return True
 
+    def _redo_waiting(self, sid: str, cid: str, handled: int) -> bool:
+        """Une page à refaire est demandée et pas encore refaite (autre que `handled`, ou sans
+        image finale)."""
+        try:
+            asked = next(int(c.get("redo") or 0) for c in self.library.get(sid)["chapters"]
+                         if c["id"] == cid)
+        except (KeyError, StopIteration):
+            return False
+        if not asked:
+            return False
+        return asked != handled or not PageDir(self.library.page_dir(sid, cid, asked)).has_final()
+
     def run_chapter(self, series: dict, chapter: dict) -> None:
         sid, cid = series["id"], chapter["id"]
         log.info("Chapitre %s de « %s » : %s", cid, series["title"], chapter["url"])
@@ -500,7 +512,12 @@ class Worker(threading.Thread):
             else:
                 status = "trial" if trial_on else "pending"
             extra = {"essai": True} if complete and trial_on and not redo else {}
-            self.library.update(sid, cid, status=status, redo=0, **extra)
+            with self.library.lock:  # une demande de « refaire » a pu arriver pendant le travail
+                if self._redo_waiting(sid, cid, redo):
+                    status, values = "pending" if status == "done" else status, {}
+                else:
+                    values = {"redo": 0, **extra}
+                self.library.update(sid, cid, status=status, **values)
             log.info("Chapitre %s terminé (%d pages)", cid, len(images))
             if (speed := work.current.last_speed()) and self.on_speed:
                 self.on_speed(speed)

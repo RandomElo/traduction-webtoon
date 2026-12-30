@@ -12,6 +12,8 @@ out/
 !.env.example
 *.pem
 *.key
+*.jks
+*.keystore
 node_modules/
 build/
 coverage/

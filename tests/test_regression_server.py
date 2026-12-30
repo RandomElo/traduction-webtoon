@@ -5,13 +5,15 @@ Le « téléphone » est simulé par un client qui sort par 127.0.0.2. Ollama po
 import contextlib
 import json
 import os
+import socket
 import stat
+import threading
 
 import httpx
 import pytest
 
+from traduction_webtoon import logs, translate
 from traduction_webtoon import server as server_module
-from traduction_webtoon import translate
 from traduction_webtoon.fetch import FetchError
 from traduction_webtoon.server import COOKIE, App
 
@@ -367,20 +369,99 @@ def test_release_waits_for_the_worker(app, monkeypatch):
 # --- bugs connus (audit du 2026-12-29) ----------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="audit M2 : config.json corrompu empêche le démarrage")
 def test_corrupt_config_still_starts(tmp_path):
-    (tmp_path / "config.json").write_text("{", "utf-8")
-    App(tmp_path, port=0, make_fetcher=NoFetch).close()
+    for broken in ("{", "[1]", '{"token": 3, "trial_chapter": "x"}'):
+        (tmp_path / "config.json").write_text(broken, "utf-8")
+        app = App(tmp_path, port=0, make_fetcher=NoFetch)
+        assert app.config["trial_chapter"] == 1 and len(app.config["token"]) >= 40
+        app.close()
 
 
-@pytest.mark.xfail(strict=True, reason="audit M4 : LAN noté activé sans adresse réseau")
+def test_concurrent_saves_keep_a_readable_config(app):
+    failures = []
+
+    def write(n):
+        try:
+            for i in range(30):
+                app.save_speed(n + i)
+        except Exception as exc:  # noqa: BLE001
+            failures.append(exc)
+
+    threads = [threading.Thread(target=write, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not failures and json.loads(app.config_path.read_text("utf-8"))["token"]
+    assert [p.name for p in app.root.glob("config.json*")] == ["config.json"]
+
+
 def test_lan_without_network_is_not_recorded_as_enabled(app, api, monkeypatch):
     monkeypatch.setattr(server_module, "lan_ip", lambda: None)
     api.post("/api/settings", json={"lan": True})
     assert app.config["lan"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="audit m1 : réglages appliqués à moitié avant le refus 400")
 def test_settings_are_all_or_nothing(app, api):
     assert api.post("/api/settings", json={"trial": False, "trial_chapter": -1}).status_code == 400
     assert app.config["trial"] is True
+
+
+# --- durcissement du serveur (audit du 2026-12-29) ---------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="droits Unix")
+def test_data_and_log_folders_are_private(tmp_path):
+    root = tmp_path / "data"
+    logs.setup(root)
+    try:
+        assert [stat.S_IMODE(p.stat().st_mode) for p in (root, root / "logs")] == [0o700, 0o700]
+    finally:
+        logs.setup(None)
+
+
+def test_connections_are_capped(app, monkeypatch):
+    monkeypatch.setattr(server_module.BoundedServer, "max_connections", 2)
+    server = app._serve("127.0.0.1", 0)
+    try:
+        address = server.server_address
+        silent = [socket.create_connection(address, timeout=5) for _ in range(2)]
+        with socket.create_connection(address, timeout=5) as extra:
+            assert extra.recv(1) == b""  # refusée tout de suite
+        for s in silent:
+            s.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_text_is_compressed_and_images_are_not(api):
+    r = api.get("/app.js", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip" and "function" in r.text
+    assert int(r.headers["content-length"]) < len(r.content) / 2
+    assert "content-encoding" not in api.get("/app.js", headers={"Accept-Encoding": "identity"}).headers
+    assert "content-encoding" not in api.get("/archivo.ttf").headers
+
+
+def test_no_inline_style_is_allowed_or_used(api):
+    assert "unsafe-inline" not in api.get("/").headers["content-security-policy"]
+    assert 'style:' not in api.get("/app.js").text and "style=" not in api.get("/").text
+
+
+def test_lan_activation_renews_the_token_and_shortens_the_cookie(app, api, monkeypatch):
+    monkeypatch.setattr(server_module, "lan_ip", lambda: PHONE)
+    old = app.config["token"]
+    assert "Max-Age=2592000" in app.cookie_header(old)
+    reply = api.post("/api/settings", json={"lan": True})
+    assert app.config["token"] != old and "Max-Age=3600" in reply.headers["set-cookie"]
+    assert api.get("/api/state", headers={"Cookie": f"{COOKIE}={old}"}).status_code == 401
+
+
+def test_erasing_is_reserved_to_the_pc(lan, app):
+    sid = add(app)
+    with connect(app, PHONE, PHONE) as phone:
+        for path in (f"/api/series/{sid}/delete", f"/api/series/{sid}/reset",
+                     f"/api/chapter/{sid}/0001/delete", f"/api/chapter/{sid}/0001/reset"):
+            assert phone.post(path, json={}).status_code == 403, path
+        assert phone.post(f"/api/series/{sid}/pause", json={}).status_code == 200
+    assert app.library.get(sid)["chapters"][0]["status"] == "pending"

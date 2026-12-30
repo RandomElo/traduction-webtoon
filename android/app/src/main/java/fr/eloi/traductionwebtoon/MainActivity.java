@@ -71,9 +71,9 @@ public class MainActivity extends Activity {
         connect.setOnClickListener(view -> {
             String link = input.getText().toString().trim();
             Uri uri = Uri.parse(link);
-            if (!"http".equals(uri.getScheme()) || uri.getHost() == null
-                    || !link.contains("token=")) {
-                Toast.makeText(this, "Lien incomplet", Toast.LENGTH_LONG).show();
+            if (!isLocalLink(uri) || !link.contains("token=")) {
+                Toast.makeText(this, "Lien refusé : il doit être celui du PC sur votre réseau",
+                        Toast.LENGTH_LONG).show();
                 return;
             }
             prefs.edit().putString("link", link).apply();
@@ -85,7 +85,18 @@ public class MainActivity extends Activity {
         setContentView(box);
     }
 
+    /** Le lien du PC est en HTTP clair : accepté seulement vers une adresse du réseau local. */
+    static boolean isLocalLink(Uri uri) {
+        String host = uri.getHost();
+        return "http".equals(uri.getScheme()) && host != null && (host.endsWith(".home")
+                || host.matches("(10|192\\.168|172\\.(1[6-9]|2\\d|3[01])|100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7]))(\\.\\d{1,3}){2,3}"));
+    }
+
     private void open(String link) {
+        if (!isLocalLink(Uri.parse(link))) {
+            showPairing("Ce lien ne désigne pas le PC sur votre réseau.");
+            return;
+        }
         String authority = Uri.parse(link).getAuthority();
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
@@ -107,10 +118,14 @@ public class MainActivity extends Activity {
             }
         });
         web.setDownloadListener((url, agent, disposition, mime, length) -> {
-            if (!authority.equals(Uri.parse(url).getAuthority())) {
+            Uri source = Uri.parse(url);
+            // Seuls les chapitres CBZ du PC appairé s'enregistrent sur le téléphone.
+            if (!"http".equals(source.getScheme()) || !authority.equals(source.getAuthority())
+                    || source.getPath() == null || !source.getPath().startsWith("/cbz/")) {
                 return;
             }
-            String name = URLUtil.guessFileName(url, disposition, mime);
+            String name = URLUtil.guessFileName(url, disposition, "application/vnd.comicbook+zip")
+                    .replaceAll("\\.[^.]*$", "") + ".cbz";
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url))
                     .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url))
                     .setTitle(name)

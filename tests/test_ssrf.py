@@ -5,9 +5,11 @@ import threading
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
 from traduction_webtoon import fetch, guard_proxy
+from traduction_webtoon.fetch import FetchError
 
 PUBLIC = "93.184.215.14"
 
@@ -95,3 +97,9 @@ def test_guard_proxy_forwards_when_validation_allows(monkeypatch, local_server):
     with guard_proxy.running() as proxy:
         get = f"GET http://allowed.example:{local_server}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode()
         assert talk(proxy, get).endswith(b"ok")
+
+
+def test_redirect_without_destination_is_a_clear_refusal():
+    transport = httpx.MockTransport(lambda request: httpx.Response(302))
+    with httpx.Client(transport=transport) as client, pytest.raises(FetchError, match="sans destination"):
+        fetch._get(client, "https://example.org/a", True)

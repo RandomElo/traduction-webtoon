@@ -227,7 +227,6 @@ def test_stopping_worker_loop_ends(library):
     assert not thread.is_alive()
 
 
-@pytest.mark.xfail(strict=True, reason="audit M3 : « refaire la page » demandé pendant le traitement est perdu")
 def test_redo_requested_during_processing_is_kept(library, chapter, monkeypatch):
     worker, sid, _ = chapter
     original = jobs.Worker._translate_page

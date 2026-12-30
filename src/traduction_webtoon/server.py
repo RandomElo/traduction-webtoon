@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import hmac
 import json
 import logging
-import os
 import re
 import secrets
 import socket
@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
-from functools import partial
+from functools import lru_cache, partial
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,8 +45,11 @@ MAX_TEXT_LENGTH = 2000  # une traduction corrigée à la main
 TOKEN_BYTES = 32
 BAD_TOKEN_DELAY = 0.3  # secondes : freine les essais de jetons
 SOCKET_TIMEOUT = 15  # secondes
+MAX_CONNECTIONS = 64  # connexions traitées en même temps, par adresse d'écoute
+GZIP_MIN = 1024  # octets : en dessous, compresser ne rapporte rien
 COOKIE = "traduction_webtoon_token"
 COOKIE_MAX_AGE = 30 * 24 * 3600  # 30 jours
+LAN_COOKIE_MAX_AGE = 3600  # réseau local ouvert : la connexion n'est pas chiffrée
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +74,7 @@ class App:
         detector: str = "auto",
     ):
         make_fetcher = make_fetcher or partial(Fetcher, profile=root / "browser")
-        self.root = root
+        self.root = config.private_dir(root)
         self.library = Library(root)
         self.make_fetcher = make_fetcher
         self.worker = Worker(
@@ -79,10 +82,10 @@ class App:
             trial=lambda: (bool(self.config["trial"]), int(self.config["trial_chapter"])),
         )
         self.config_path = root / "config.json"
+        self._config_lock = threading.RLock()  # worker et requêtes écrivent les réglages
         self.config: dict[str, Any] = {"token": secrets.token_urlsafe(TOKEN_BYTES), "lan": False,
                                     "trial": True, "trial_chapter": 1}
-        if self.config_path.is_file():
-            self.config.update(json.loads(self.config_path.read_text("utf-8")))
+        self._load_config()
         self.config.pop("trial_page", None)  # ancien réglage (page d'essai) : ignoré
         self.config.pop("api_key", None)  # ancienne clé d'un moteur retiré : jamais gardée
         self._apply_chosen()
@@ -93,6 +96,26 @@ class App:
         self.lan_server: ThreadingHTTPServer | None = None
         self.lan_address: str | None = None
         self.set_lan(False)  # le réseau local ne se rallume jamais tout seul
+
+    def _load_config(self) -> None:
+        """Réglages enregistrés. Un fichier abîmé ou une valeur absurde ne bloque pas le démarrage."""
+        if not self.config_path.is_file():
+            return
+        try:
+            saved = json.loads(self.config_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            log.exception("config.json illisible : réglages par défaut")
+            return
+        if not isinstance(saved, dict):
+            log.warning("config.json illisible : réglages par défaut")
+            return
+        defaults = dict(self.config)
+        self.config.update(saved)
+        if not (isinstance(self.config["token"], str) and self.config["token"]):
+            self.config["token"] = defaults["token"]
+        rank = self.config["trial_chapter"]
+        if type(rank) is not int or not 0 <= rank <= MAX_TRIAL_CHAPTER:
+            self.config["trial_chapter"] = defaults["trial_chapter"]
 
     def _apply_chosen(self) -> None:
         """Modèle et parallélisme choisis (bouton « Appliquer »), puis vitesse de départ de l'estimation."""
@@ -105,9 +128,10 @@ class App:
 
     def save_speed(self, seconds: float) -> None:
         """Garde la dernière vitesse mesurée (secondes par page) pour estimer le chapitre suivant."""
-        self.config["page_speed_s"] = round(float(seconds), 1)
-        self._apply_chosen()
-        self.save_config()
+        with self._config_lock:
+            self.config["page_speed_s"] = round(float(seconds), 1)
+            self._apply_chosen()
+            self.save_config()
 
     def _queue_eta(self, series: list[dict[str, Any]], current: dict[str, Any] | None) -> tuple[int | None, float, float | None]:
         """(durée de la file en secondes, pages moyennes par chapitre, vitesse connue en s/page)."""
@@ -135,34 +159,41 @@ class App:
         return int(eta), avg_pages, float(speed)
 
     def save_config(self) -> None:
-        write_json(self.config_path, self.config)
-        if os.name != "nt":
-            self.config_path.chmod(0o600)
+        with self._config_lock:
+            write_json(self.config_path, dict(self.config))  # créé en 0600
 
     def _serve(self, host: str, port: int) -> ThreadingHTTPServer:
-        server = ThreadingHTTPServer((host, port), Handler)
+        server = BoundedServer((host, port), Handler)
         server.app = self
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
     def set_lan(self, enabled: bool) -> bool:
         """Active ou coupe l'accès réseau local. Renvoie True si le jeton a changé."""
-        rotated = False
-        if not enabled and (self.config["lan"] or self.lan_server):
-            self.config["token"] = secrets.token_urlsafe(TOKEN_BYTES)  # un jeton volé ne sert plus
-            rotated = True
+        was = bool(self.config["lan"] or self.lan_server)
+        if enabled and not self.lan_server:
+            # Noté activé seulement si le serveur du réseau local a réellement démarré.
+            if not (ip := lan_ip()):
+                raise BadRequest("Aucun réseau local détecté")
+            try:
+                self.lan_server, self.lan_address = self._serve(ip, self.port), ip
+            except OSError as exc:
+                raise BadRequest(f"Réseau local indisponible : {exc}") from exc
+        # Jeton neuf à l'ouverture comme à la fermeture : ni le lien du PC déjà dans son
+        # historique, ni un jeton vu sur le réseau ne restent valables.
+        rotated = enabled != was
+        if rotated:
+            self.config["token"] = secrets.token_urlsafe(TOKEN_BYTES)
         self.config["lan"] = enabled
         self.save_config()
-        if enabled and not self.lan_server and (ip := lan_ip()):
-            self.lan_server, self.lan_address = self._serve(ip, self.port), ip
-        elif not enabled and self.lan_server:
+        if not enabled and self.lan_server:
             server, self.lan_server, self.lan_address = self.lan_server, None, None
             threading.Thread(target=lambda: (server.shutdown(), server.server_close())).start()
         return rotated
 
-    @staticmethod
-    def cookie_header(token: str) -> str:
-        return f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}"
+    def cookie_header(self, token: str) -> str:
+        age = LAN_COOKIE_MAX_AGE if self.config["lan"] else COOKIE_MAX_AGE
+        return f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"
 
     def local_url(self) -> str:
         return f"http://127.0.0.1:{self.port}/?token={self.config['token']}"
@@ -243,8 +274,41 @@ class App:
             self.lan_server = None
 
 
+class BoundedServer(ThreadingHTTPServer):
+    """Un fil par connexion, mais en nombre plafonné : au-delà, la connexion est fermée."""
+
+    max_connections = MAX_CONNECTIONS
+
+    def __init__(self, *args: Any) -> None:
+        self.slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(*args)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self.slots.acquire(blocking=False):
+            log.warning("Trop de connexions : %s refusé", client_address[0])
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+@lru_cache(maxsize=16)
+def _static_bytes(name: str, mtime_ns: int) -> bytes:
+    """Fichier de l'interface gardé en mémoire (relu seulement s'il change)."""
+    return (WEB / name).read_bytes()
+
+
 CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
     "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; "
     "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
@@ -274,8 +338,16 @@ class Handler(BaseHTTPRequestHandler):
         ctype: str = "application/json",
         headers: Iterable[tuple[str, str]] = (),
     ) -> None:
+        compressible = ctype.startswith(("text/", "application/json"))
+        encoding = None
+        if compressible and len(body) >= GZIP_MIN and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body, encoding = gzip.compress(body, compresslevel=5, mtime=0), "gzip"
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        if compressible:
+            self.send_header("Vary", "Accept-Encoding")
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -325,6 +397,13 @@ class Handler(BaseHTTPRequestHandler):
     def _is_local(self) -> bool:
         return self.client_address[0] == "127.0.0.1"
 
+    def _require_local(self, message: str) -> bool:
+        """Refuse (403) une action réservée au PC."""
+        if self._is_local():
+            return True
+        self._json({"error": message}, 403)
+        return False
+
     def _crash(self) -> None:
         log.exception("Erreur sur %s", urlparse(self.path).path)
         self._json({"error": "Erreur interne : consultez le journal"}, 500)
@@ -349,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _get_static(self, m: re.Match[str]) -> None:
         name, ctype = STATIC[m[0]]
-        self._send(200, (WEB / name).read_bytes(), ctype)
+        self._send(200, _static_bytes(name, (WEB / name).stat().st_mtime_ns), ctype)
 
     def _get_cover(self, m: re.Match[str]) -> None:
         self._send(200, self.app.library.cover(m[1]), "image/jpeg")
@@ -419,7 +498,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise BadRequest("Le corps doit être un objet JSON")
             self.new_cookie = None
-            result = self._route(POST_ROUTES, urlparse(self.path).path, data)
+            path = urlparse(self.path).path
+            if PC_ONLY.fullmatch(path) and not self._require_local("Effacer se fait depuis le PC"):
+                return
+            result = self._route(POST_ROUTES, path, data)
             headers = [("Set-Cookie", self.new_cookie)] if self.new_cookie else []
             self._json(result, headers=headers)
         except FetchError as exc:
@@ -543,20 +625,26 @@ class Handler(BaseHTTPRequestHandler):
         self.app.worker.wake.set()
         return {}
 
-    def _apply_hardware(self, value: object) -> None:
+    def _check_hardware(self, value: object) -> tuple[str, int] | None:
+        """(modèle, parallélisme) demandés, ou None pour revenir au réglage d'origine."""
+        if value is None or value is False:
+            return None
+        if not isinstance(value, dict):
+            raise BadRequest("Réglage du matériel invalide")
+        model, parallel = value.get("model", ""), value.get("parallel", 1)
+        if not isinstance(model, str) or len(model) > 80 or not re.fullmatch(r"[\w.:/-]*", model):
+            raise BadRequest("Nom de modèle invalide")
+        if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= config.MAX_PARALLEL:
+            raise BadRequest(f"Le parallélisme va de 1 à {config.MAX_PARALLEL}")
+        return model, parallel
+
+    def _apply_hardware(self, chosen: tuple[str, int] | None) -> None:
         app = self.app
-        if value is None or value is False:  # retour au réglage d'origine
+        if chosen is None:
             app.config.pop("ollama_model", None)
             app.config.pop("parallel", None)
         else:
-            if not isinstance(value, dict):
-                raise BadRequest("Réglage du matériel invalide")
-            model, parallel = value.get("model", ""), value.get("parallel", 1)
-            if not isinstance(model, str) or len(model) > 80 or not re.fullmatch(r"[\w.:/-]*", model):
-                raise BadRequest("Nom de modèle invalide")
-            if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= config.MAX_PARALLEL:
-                raise BadRequest(f"Le parallélisme va de 1 à {config.MAX_PARALLEL}")
-            app.config["ollama_model"], app.config["parallel"] = model, parallel
+            app.config["ollama_model"], app.config["parallel"] = chosen
         app._apply_chosen()
         app.save_config()
 
@@ -567,27 +655,35 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         if not self._is_local():
             raise FetchError("Les réglages se changent depuis le PC")
-        if "lan" in data and app.set_lan(bool(data["lan"])):
-            # Le navigateur du PC garde l'accès avec le nouveau jeton.
-            self.new_cookie = app.cookie_header(app.config["token"])
+        # Tout est vérifié avant d'appliquer quoi que ce soit.
+        values: dict[str, Any] = {}
         if "trial" in data:
-            app.config["trial"] = bool(data["trial"])
+            values["trial"] = bool(data["trial"])
         if "trial_chapter" in data:
             rank = data["trial_chapter"]
             if rank in (None, ""):
                 rank = 0
             if isinstance(rank, bool) or not isinstance(rank, int) or not 0 <= rank <= MAX_TRIAL_CHAPTER:
                 raise BadRequest(f"Le chapitre d'essai va de 1 à {MAX_TRIAL_CHAPTER} (0 : automatique)")
-            app.config["trial_chapter"] = rank
-        if "hardware" in data:  # bouton « Appliquer » : modèle et parallélisme conseillés
-            self._apply_hardware(data["hardware"])
-        if "trial" in data or "trial_chapter" in data:
-            app.save_config()
+            values["trial_chapter"] = rank
+        hardware_set = "hardware" in data  # bouton « Appliquer » : modèle et parallélisme conseillés
+        chosen = self._check_hardware(data["hardware"]) if hardware_set else None
+        if "lan" in data and app.set_lan(bool(data["lan"])):
+            # Le navigateur du PC garde l'accès avec le nouveau jeton.
+            self.new_cookie = app.cookie_header(app.config["token"])
+        if hardware_set:
+            self._apply_hardware(chosen)
+        if values:
+            with app._config_lock:
+                app.config.update(values)
+                app.save_config()
             app.worker.wake.set()
         return {}
 
 
 _ID = r"([a-z0-9-]+)"
+# Actions qui effacent : jamais depuis le réseau local.
+PC_ONLY = re.compile(rf"/api/series/{_ID}/(delete|reset)|/api/chapter/{_ID}/\d{{4}}/(delete|reset)")
 GET_ROUTES = [
     (re.compile("|".join(re.escape(path) for path in STATIC)), "_get_static"),
     (re.compile(rf"/cover/{_ID}"), "_get_cover"),
