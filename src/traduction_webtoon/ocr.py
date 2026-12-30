@@ -1,4 +1,4 @@
-"""Reconnaissance du texte en local (inutile avec le traducteur Claude)."""
+"""Reconnaissance du texte en local (Tesseract, puis le modèle de vision d'Ollama)."""
 
 from __future__ import annotations
 

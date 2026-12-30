@@ -16,19 +16,18 @@ def test_translator_status_is_cached_for_ten_seconds(monkeypatch):
     now = [100.0]
     monkeypatch.setattr(translate.time, "monotonic", lambda: now[0])
     calls = []
-    monkeypatch.setattr(translate, "claude_available", lambda key="": calls.append("c") or True)
     monkeypatch.setattr(translate, "ollama_model", lambda: calls.append("o") or "m")
     translate.reset_translator_status()
-    assert translate.translator_status() == (True, "m")
+    assert translate.translator_status() == "m"
     now[0] += 9
     translate.translator_status()
-    assert calls == ["c", "o"]
+    assert calls == ["o"]
     now[0] += 2
     translate.translator_status()
-    assert calls == ["c", "o", "c", "o"]
+    assert calls == ["o", "o"]
     translate.reset_translator_status()
     translate.translator_status()
-    assert len(calls) == 6
+    assert len(calls) == 3
     translate.reset_translator_status()
 
 

@@ -46,7 +46,7 @@ traduction-webtoon-app
 ## Confidentialité et sécurité
 
 - La traduction avec Ollama tourne sur votre PC : rien n'est envoyé ailleurs.
-- Le moteur Claude ou Google n'est utilisé que si vous le choisissez.
+- Aucun modèle de langage chez un fournisseur. Google Traduction n'est utilisé que si vous le choisissez.
 - L'installeur ne télécharge qu'en HTTPS, vérifie les sommes SHA-256 connues et vous dit celles qui manquent.
 - Aucun captcha ni paiement n'est contourné, et `robots.txt` est respecté.
 

@@ -32,7 +32,6 @@ def doctor() -> None:
     for code in ("jpn", "jpn_vert", "eng", "kor"):
         print(f"Tesseract {code} :", "ok" if code in langs else "absent")
     print("manga-ocr :", "installé" if ocr.has_manga_ocr() else "non installé")
-    print("Claude :", "configuré" if translate.claude_available() else "non configuré")
     print("Ollama :", translate.ollama_model() or "absent")
 
 

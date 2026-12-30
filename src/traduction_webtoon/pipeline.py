@@ -21,7 +21,7 @@ from . import detect as det
 from .erase import erase
 from .fetch import load_page
 from .logs import timed
-from .models import Block, Page, PageDir
+from .models import TRANSLATORS, Block, Page, PageDir
 from .typeset import typeset
 
 log = logging.getLogger(__name__)
@@ -31,11 +31,10 @@ log = logging.getLogger(__name__)
 _typeset_lock = threading.Lock()
 
 
-def resolve_translator(name: str, api_key: str = "") -> str:
-    if name != "auto":
+def resolve_translator(name: str) -> str:
+    """Moteur à utiliser. Un nom inconnu (moteur retiré, resté dans une série) vaut « auto »."""
+    if name != "auto" and name in (*TRANSLATORS, "none"):
         return name
-    if translate.claude_available(api_key):
-        return "claude"
     return "ollama" if translate.ollama_model() else "local"
 
 
@@ -59,11 +58,11 @@ def _gated(opts: Options) -> contextlib.AbstractContextManager:
     return opts.gate if opts.gate is not None else contextlib.nullcontext()
 
 
-def engine_label(translator: str, api_key: str = "") -> str:
+def engine_label(translator: str) -> str:
     """Nom du moteur de traduction tel qu'on l'affiche (modèle pour Ollama)."""
     if translator == "ollama":
-        return translate.translator_status(api_key)[1] or "Ollama"
-    return {"claude": "Claude", "google": "Google", "local": "hors ligne"}.get(translator, translator)
+        return translate.translator_status() or "Ollama"
+    return {"google": "Google", "local": "hors ligne"}.get(translator, translator)
 
 
 def has_words(text: str) -> bool:
@@ -82,7 +81,6 @@ class Options:
     translate_sfx: bool = False
     font: str | None = None
     uppercase: bool = True
-    api_key: str = ""  # clé Anthropic saisie dans l'application (sinon l'environnement)
     # Rappel on_step(nom, **infos) à chaque étape, pour l'affichage en direct (None : rien).
     on_step: Callable[..., None] | None = None
     # Contexte (ex. sémaphore) pris pendant l'appel au traducteur : limite les appels simultanés
@@ -141,7 +139,7 @@ def prepare_image(
 def finish_image(prepared: Prepared, **overrides: Any) -> Page:
     """Seconde moitié : traduction, effacement et écriture. Peut être relancée après une erreur
     de traduction sans refaire la détection ni la lecture. `overrides` : réglages à remplacer
-    (ex. on_step, gate, api_key)."""
+    (ex. on_step, gate)."""
     opts = replace(prepared.opts, **overrides)
     page, folder = prepared.page, prepared.folder
     if page.blocks:
@@ -171,7 +169,7 @@ def _detect(image: Image.Image, real_source: str, folder: PageDir, opts: Options
     cv2.imwrite(str(folder.mask), mask)
     boxes = det.reading_order(boxes, rtl=opts.source_lang == "ja")
     page = Page(
-        real_source, opts.source_lang, used_detector, resolve_translator(opts.translator, opts.api_key)
+        real_source, opts.source_lang, used_detector, resolve_translator(opts.translator)
     )
     page.blocks = [Block(i, box) for i, box in enumerate(boxes, 1)]
     translate.annotate(image, page.blocks).save(folder.debug, compress_level=1)
@@ -179,9 +177,7 @@ def _detect(image: Image.Image, real_source: str, folder: PageDir, opts: Options
 
 
 def _read(image: Image.Image, page: Page, opts: Options) -> None:
-    """Lit le texte des blocs (Claude lit et traduit d'un coup : rien à faire ici)."""
-    if page.translator == "claude":
-        return
+    """Lit le texte des blocs."""
     _emit(opts, "ocr")
     with timed(log, "Lecture du texte"):
         crops = [_padded_crop(image, b.bbox) for b in page.blocks]
@@ -215,31 +211,26 @@ def _translate(image: Image.Image, page: Page, folder: PageDir, opts: Options) -
 
 
 def _translate_blocks(image: Image.Image, page: Page, folder: PageDir, opts: Options) -> None:
-    """Traduit les blocs déjà lus (Claude fait la lecture et la traduction d'un coup)."""
-    if page.credits:
-        return
-    engine = engine_label(page.translator, opts.api_key)
-    if page.translator == "claude":
-        _emit(opts, "translate", engine=engine)
-        with _gated(opts), timed(log, "Claude"):
-            translate.translate_claude(image, page.blocks, opts.source_lang, api_key=opts.api_key)
+    """Traduit les blocs déjà lus."""
+    if page.credits or page.translator == "none":
         return
     engines = {
         "google": translate.translate_google,
         "ollama": translate.translate_ollama,
         "local": translate.translate_offline,
     }
-    if page.translator in engines:
-        _emit(opts, "translate", engine=engine)
-        try:
-            with _gated(opts), timed(log, "Traduction (%s)", page.translator):
-                engines[page.translator](page.blocks, opts.source_lang)
-        except translate.TranslateError as exc:
-            page.save(folder.page_json)  # garde le texte lu
-            raise type(exc)(
-                f"{exc}\n  Texte lu conservé dans {folder.page_json} : remplissez "
-                f"« translation » puis lancez : traduction-webtoon render {folder.root}"
-            ) from exc
+    if page.translator not in engines:  # jamais une page « terminée » sans avoir été traduite
+        raise translate.PermanentTranslateError(f"Moteur de traduction inconnu : {page.translator}")
+    _emit(opts, "translate", engine=engine_label(page.translator))
+    try:
+        with _gated(opts), timed(log, "Traduction (%s)", page.translator):
+            engines[page.translator](page.blocks, opts.source_lang)
+    except translate.TranslateError as exc:
+        page.save(folder.page_json)  # garde le texte lu
+        raise type(exc)(
+            f"{exc}\n  Texte lu conservé dans {folder.page_json} : remplissez "
+            f"« translation » puis lancez : traduction-webtoon render {folder.root}"
+        ) from exc
 
 
 def _padded_crop(image: Image.Image, bbox: list[int]) -> Image.Image:
@@ -254,9 +245,7 @@ def _apply_skip_rules(page: Page, opts: Options) -> None:
     """Bulles à laisser telles quelles : sans mot lisible, et onomatopées sauf demande."""
     for b in page.blocks:
         # « ... » lu « eee », un chiffre isolé : on laisse le dessin tel quel.
-        if page.translator != "claude" and (
-            not has_words(b.source_text) or not b.translation.strip()
-        ):
+        if not has_words(b.source_text) or not b.translation.strip():
             log.debug("Bulle %d laissée telle quelle : %r", b.id, b.source_text)
             b.translation, b.skip = "", True
         if not opts.translate_sfx:

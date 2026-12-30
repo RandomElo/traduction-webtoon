@@ -124,7 +124,13 @@ def test_resume_wakes_the_retry_wait(env, monkeypatch):
         ok_process(image, url, folder)
 
     monkeypatch.setattr(jobs, "process_image", flaky)
-    threading.Timer(0.2, worker.wake.set).start()  # clic sur « Reprendre »
+    def resume():  # clic sur « Reprendre », une fois l'attente commencée (machine chargée comprise)
+        deadline = time.monotonic() + 30
+        while not worker.wake._waiters and time.monotonic() < deadline:
+            time.sleep(0.01)
+        worker.wake.set()
+
+    threading.Thread(target=resume, daemon=True).start()
     start = time.monotonic()
     worker.run_chapter(*worker.next_task())
     assert time.monotonic() - start < 30

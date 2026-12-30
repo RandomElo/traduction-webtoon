@@ -253,7 +253,7 @@ function addView() {
   const lang = select("lang", [["en", "Anglais"], ["ja", "Japonais"], ["ko", "Coréen"]]);
   const translator = select("translator", [["auto", "Automatique"],
     ["ollama", "Ollama — libre, sur ce PC"], ["local", "Hors ligne — libre, inclus"],
-    ["claude", "Claude"], ["google", "Google (gratuit, limité)"]]);
+    ["google", "Google (gratuit, limité)"]]);
   const chapterSel = h("input", {class: "text", placeholder: "ex. .episodes a"});
   const imageSel = h("input", {class: "text", placeholder: "ex. #reader img"});
   const browser = h("input", {type: "checkbox"});
@@ -320,7 +320,6 @@ function addView() {
 
 function settingsView() {
   const s = state.settings;
-  const key = h("input", {class: "text", type: "password", autocomplete: "off"});
   const lan = h("input", {type: "checkbox", checked: s.lan, id: "lan",
     onchange: () => api("/api/settings", {lan: lan.checked})
       .then(refresh).then(() => paint(true), fail)});
@@ -339,17 +338,11 @@ function settingsView() {
       s.trial && h("label", {class: "field try"},
         h("span", {class: "label"}, "Chapitre d'essai (position dans la liste, vide : automatique)"), trialChap)),
     h("p", {class: "field"}, h("span", {class: "label"}, "Traducteur automatique"),
-      s.claude ? "Claude" : s.ollama ? `Ollama (${s.ollama})` :
+      s.ollama ? `Ollama (${s.ollama})` :
         "Hors ligne. Pour de meilleures traductions, installez Ollama (ollama.com) puis " +
         "lancez « ollama pull qwen3:8b »."),
     s.local && computerBox(),
     s.local ? [
-      h("label", {class: "field"}, h("span", {class: "label"},
-        "Clé API Anthropic, facultative — " + (s.claude ? "configurée" : "aucune")), key),
-      h("p", {class: "field"}, h("button", {class: "btn", onclick: () =>
-        api("/api/settings", {api_key: key.value}).then(() => {
-          key.value = ""; toast("Clé enregistrée"); refresh().then(() => paint(true));
-        }, fail)}, "Enregistrer la clé")),
       h("label", {class: "check"}, lan, h("span", {}, "Autoriser le téléphone. ",
         "Réseau de confiance uniquement : la connexion n'est pas chiffrée.")),
       s.phone_url && h("div", {}, h("p", {class: "label", style: "margin-top:18px"},

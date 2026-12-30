@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 LANGS = ("ja", "en", "ko")
-TRANSLATORS = ("auto", "claude", "ollama", "local", "google")
+TRANSLATORS = ("auto", "ollama", "local", "google")
 
 
 class BadRequest(ValueError):

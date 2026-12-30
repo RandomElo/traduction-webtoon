@@ -3,7 +3,6 @@
 import io
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import numpy as np
@@ -146,41 +145,6 @@ def test_google_translation():
     blocks = [Block(1, [0, 0, 1, 1], source_text="こんにちは")]
     translate.translate_google(blocks, "ja", transport=transport)
     assert blocks[0].translation == "Bonjour"
-
-
-def fake_client(stop_reason, payload, seen):
-    response = SimpleNamespace(
-        stop_reason=stop_reason,
-        content=[SimpleNamespace(type="text", text=json.dumps(payload))],
-    )
-
-    class Stream:
-        def __enter__(self):
-            return SimpleNamespace(get_final_message=lambda: response)
-
-        def __exit__(self, *exc):
-            return False
-
-    def stream(**params):
-        seen.update(params)
-        return Stream()
-
-    return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=stream)))
-
-
-def test_claude_translation(monkeypatch):
-    pytest.importorskip("anthropic")
-    monkeypatch.delenv("TRADUCTION_WEBTOON_CLAUDE_MODEL", raising=False)
-    result = {"id": 1, "source_text": "やあ", "french": "Salut", "kind": "dialogue"}
-    blocks, seen = [Block(1, [10, 10, 60, 90])], {}
-    client = fake_client("end_turn", {"blocks": [result]}, seen)
-    translate.translate_claude(make_page(), blocks, "ja", client=client)
-    assert blocks[0].translation == "Salut"
-    assert seen["model"] == translate.DEFAULT_MODEL
-    assert [c["type"] for c in seen["messages"][0]["content"]] == ["image", "text", "image", "text"]
-
-    with pytest.raises(translate.TranslateError, match="refusal"):
-        translate.translate_claude(make_page(), blocks, "ja", client=fake_client("refusal", {}, {}))
 
 
 def test_blocked_google_keeps_read_text(tmp_path, monkeypatch):
@@ -327,20 +291,6 @@ def test_ollama_http_error_is_a_translate_error():
     blocks = [Block(1, [0, 0, 1, 1], source_text="Hi")]
     with pytest.raises(translate.TranslateError, match="a échoué"):
         translate.translate_ollama(blocks, "en", transport=httpx.MockTransport(handler))
-
-
-def test_claude_missing_block_is_a_transient_error():
-    pytest.importorskip("anthropic")
-    one = {"id": 1, "source_text": "やあ", "french": "Salut", "kind": "dialogue"}
-    blocks = [Block(1, [10, 10, 60, 90]), Block(2, [70, 10, 120, 90])]
-    client = fake_client("end_turn", {"blocks": [one]}, {})
-    with pytest.raises(translate.TranslateError, match="oublié les zones \\[2\\]") as info:
-        translate.translate_claude(make_page(), blocks, "ja", client=client)
-    assert not isinstance(info.value, translate.PermanentTranslateError)
-
-    broken = fake_client("end_turn", {"blocks": [{"id": 1}, {"id": 2}]}, {})
-    with pytest.raises(translate.TranslateError, match="illisible"):
-        translate.translate_claude(make_page(), blocks, "ja", client=broken)
 
 
 def test_save_png_atomic_never_leaves_a_half_written_file(tmp_path, monkeypatch):

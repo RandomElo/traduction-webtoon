@@ -34,7 +34,7 @@ from .translate import PermanentTranslateError, TranslateError, unload_ollama
 
 RETRY_DELAYS = (60, 300, 900)
 POLL_SECONDS = 0.5  # contrôle de la pause pendant que des pages sont en cours
-REMOTE_ENGINES = ("claude", "google")  # des appels en parallèle sont sans danger
+REMOTE_ENGINES = ("google",)  # des appels en parallèle sont sans danger
 MAX_REMOTE_CALLS = 4
 AHEAD = 2  # pages préparées (détection, lecture) en avance sur celle qui se traduit : mémoire bornée
 
@@ -95,14 +95,12 @@ class Worker(threading.Thread):
         library: Library,
         make_fetcher: Callable[[], Fetcher] = Fetcher,
         detector: str = "auto",
-        api_key: Callable[[], str] = lambda: "",
         trial: Callable[[], tuple[bool, int]] = lambda: (False, 0),
     ):
         super().__init__(daemon=True)
         self.library = library
         self.make_fetcher = make_fetcher
         self.detector = detector
-        self.api_key = api_key  # lu à chaque page : la clé peut changer pendant le travail
         self.trial = trial  # (mode essai actif, rang du chapitre d'essai : 0 ou 1 = automatique), lu à chaque tâche
         self.wake = _Wake()
         self.stopping = threading.Event()
@@ -206,12 +204,12 @@ class Worker(threading.Thread):
                     failure, error = error, None
                     raise failure
                 if prepared is not None:
-                    return finish_image(prepared, on_step=step, gate=gate, api_key=self.api_key())
+                    return finish_image(prepared, on_step=step, gate=gate)
                 return process_image(
                     image, url, folder,
                     options=Options(
                         source_lang=series["lang"], translator=series["translator"],
-                        detector=self.detector, api_key=self.api_key(),
+                        detector=self.detector,
                         on_step=step, gate=gate, original_saved=reused,
                     ),
                 )
@@ -244,8 +242,8 @@ class Worker(threading.Thread):
 
     def _gate(self, series: dict, workers: int) -> threading.Semaphore:
         """Appels au traducteur simultanés : un seul pour Ollama et le mode hors ligne (le PC est
-        déjà plein), quelques-uns pour Claude et Google (appels réseau)."""
-        engine = resolve_translator(series["translator"], self.api_key())
+        déjà plein), quelques-uns pour Google (appels réseau)."""
+        engine = resolve_translator(series["translator"])
         return threading.Semaphore(min(workers, MAX_REMOTE_CALLS) if engine in REMOTE_ENGINES else 1)
 
     @staticmethod
@@ -292,7 +290,7 @@ class Worker(threading.Thread):
                 image, url, folder,
                 options=Options(
                     source_lang=series["lang"], translator=series["translator"],
-                    detector=self.detector, api_key=self.api_key(),
+                    detector=self.detector,
                     on_step=on_step, gate=gate, original_saved=reused,
                 ),
             )
@@ -347,7 +345,7 @@ class Worker(threading.Thread):
         # suivantes pendant que les autres se traduisent. Une page à la fois (workers == 1), ou
         # une page seule à refaire : tout reste dans le fil de la page, comme avant.
         staged_on = workers > 1 and not only and len(images) > 1
-        remote = resolve_translator(series["translator"], self.api_key()) in REMOTE_ENGINES
+        remote = resolve_translator(series["translator"]) in REMOTE_ENGINES
         prep_pool = ThreadPoolExecutor(max_workers=2 if remote else 1, thread_name_prefix="prep") \
             if staged_on else None
         ahead: deque[tuple[int, str, Callable, Path, Future | None]] = deque()
@@ -469,7 +467,7 @@ class Worker(threading.Thread):
         self.library.update(sid, cid, status="running", error="")
         work.current.begin_chapter(sid, series["title"], chapter["title"])
         fetcher = self.make_fetcher()
-        if resolve_translator(series["translator"], self.api_key()) == "ollama":
+        if resolve_translator(series["translator"]) == "ollama":
             self._used_ollama = True
         try:
             pages_file = self.library.chapter_dir(sid, cid) / "pages.json"

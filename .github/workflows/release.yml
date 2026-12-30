@@ -63,7 +63,7 @@ jobs:
             [ -f "$f" ] && args+=(--add-binary "$f${sep}tesseract")
           done
           pyinstaller --noconfirm --onedir --name traduction-webtoon \
-            --collect-data traduction_webtoon --collect-data pyphen --collect-submodules anthropic \
+            --collect-data traduction_webtoon --collect-data pyphen \
             --collect-all playwright --collect-all ctranslate2 --collect-all sentencepiece \
             --add-data "bundle/tessdata${sep}tesseract/tessdata" "${args[@]}" packaging/launch.py
       - name: Vérifier l'exécutable

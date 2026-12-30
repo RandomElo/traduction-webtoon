@@ -28,7 +28,7 @@ from .jobs import Worker
 from .library import Library, write_json
 from .models import LANGS, TRANSLATORS, BadRequest, PageDir, require
 from .pipeline import edit_page
-from .translate import ollama_installed, reset_translator_status, translator_status
+from .translate import ollama_installed, translator_status
 
 WEB = Path(__file__).parent / "web"
 STATIC = {
@@ -75,15 +75,16 @@ class App:
         self.library = Library(root)
         self.make_fetcher = make_fetcher
         self.worker = Worker(
-            self.library, make_fetcher, detector, api_key=lambda: self.config["api_key"],
+            self.library, make_fetcher, detector,
             trial=lambda: (bool(self.config["trial"]), int(self.config["trial_chapter"])),
         )
         self.config_path = root / "config.json"
-        self.config: dict[str, Any] = {"token": secrets.token_urlsafe(TOKEN_BYTES), "lan": False, "api_key": "",
+        self.config: dict[str, Any] = {"token": secrets.token_urlsafe(TOKEN_BYTES), "lan": False,
                                     "trial": True, "trial_chapter": 1}
         if self.config_path.is_file():
             self.config.update(json.loads(self.config_path.read_text("utf-8")))
         self.config.pop("trial_page", None)  # ancien réglage (page d'essai) : ignoré
+        self.config.pop("api_key", None)  # ancienne clé d'un moteur retiré : jamais gardée
         self._apply_chosen()
         self.worker.on_speed = self.save_speed
         self.save_config()
@@ -182,9 +183,8 @@ class App:
         raise BadRequest("Le chapitre est encore en cours : réessayez dans un instant")
 
     def state(self, local: bool, since: int = 0) -> dict[str, Any]:
-        claude, ollama = translator_status(self.config["api_key"])
+        ollama = translator_status()
         settings: dict[str, Any] = {
-            "claude": claude,
             "ollama": ollama,
             "lan": self.config["lan"],
             "trial": bool(self.config["trial"]),
@@ -567,10 +567,6 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         if not self._is_local():
             raise FetchError("Les réglages se changent depuis le PC")
-        if "api_key" in data:
-            app.config["api_key"] = str(data["api_key"]).strip()
-            reset_translator_status()
-            app.save_config()
         if "lan" in data and app.set_lan(bool(data["lan"])):
             # Le navigateur du PC garde l'accès avec le nouveau jeton.
             self.new_cookie = app.cookie_header(app.config["token"])

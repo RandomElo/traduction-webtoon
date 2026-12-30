@@ -63,15 +63,6 @@ def has_display() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
-def claude_model(default: str) -> str:
-    return os.environ.get("TRADUCTION_WEBTOON_CLAUDE_MODEL", default)
-
-
-def anthropic_credentials() -> bool:
-    """Clé ou jeton Anthropic dans l'environnement (hors clé saisie dans l'application)."""
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
-
-
 def ollama_host() -> str:
     return os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
 
