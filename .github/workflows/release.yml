@@ -2,6 +2,11 @@ name: applications
 on:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
   push:
     branches: [main]
 permissions:
@@ -95,20 +100,37 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    env:
+      # Sans ces secrets, aucun APK n'est fabriqué (voir README).
+      SIGNE: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
+      - if: env.SIGNE != 'true'
+        run: echo "::warning::Secrets de signature Android absents, APK non fabriqué"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+      - if: env.SIGNE == 'true'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      - if: env.SIGNE == 'true'
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         with:
           gradle-version: "8.10.2"
-      - run: gradle -p android assembleDebug --no-daemon
-      - run: cp android/app/build/outputs/apk/debug/app-debug.apk traduction-webtoon-android.apk
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Construire l'APK signé
+        if: env.SIGNE == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/signature.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
+          gradle -p android assembleRelease --no-daemon
+          rm "$ANDROID_KEYSTORE"
+          cp android/app/build/outputs/apk/release/app-release.apk traduction-webtoon-android.apk
+      - if: env.SIGNE == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: traduction-webtoon-android
           path: traduction-webtoon-android.apk

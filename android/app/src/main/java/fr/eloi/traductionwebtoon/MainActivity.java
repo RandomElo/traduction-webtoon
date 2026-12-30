@@ -14,6 +14,7 @@ import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -31,12 +32,19 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("traduction-webtoon", MODE_PRIVATE);
-        String link = prefs.getString("link", null);
-        if (link == null) {
+        // Seule l'adresse du PC est gardée : le jeton ne reste que dans le cookie, qui expire.
+        String address = prefs.getString("address", null);
+        if (address == null) {
             showPairing(null);
         } else {
-            open(link);
+            open(address);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        CookieManager.getInstance().flush();
     }
 
     private void showPairing(String error) {
@@ -63,7 +71,6 @@ public class MainActivity extends Activity {
         input.setHintTextColor(Color.rgb(109, 103, 94));
         input.setHint("http://192.168.x.x:8737/?token=…");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setText(prefs.getString("link", ""));
         Button connect = new Button(this);
         connect.setText("Se connecter");
         connect.setBackgroundColor(Color.rgb(217, 56, 30));
@@ -76,7 +83,7 @@ public class MainActivity extends Activity {
                         Toast.LENGTH_LONG).show();
                 return;
             }
-            prefs.edit().putString("link", link).apply();
+            prefs.edit().putString("address", "http://" + uri.getAuthority() + "/").apply();
             open(link);
         });
         box.addView(help);
@@ -114,6 +121,14 @@ public class MainActivity extends Activity {
                     WebResourceError error) {
                 if (request.isForMainFrame()) {
                     showPairing("PC injoignable : vérifiez que Traduction Webtoon est ouvert.");
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                    WebResourceResponse response) {
+                if (request.isForMainFrame() && response.getStatusCode() == 401) {
+                    showPairing("Connexion expirée : recopiez le lien affiché sur le PC.");
                 }
             }
         });

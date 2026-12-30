@@ -8,6 +8,16 @@ def sortieGit = "git rev-list --count HEAD".execute(null, rootDir).text.trim()
 def commits = sortieGit ? sortieGit.toInteger() + 21 : 0
 def minutes = ((System.currentTimeMillis() / 1000 as long) - 1767225600L).intdiv(60L) as int
 
+// Clé de signature : variables d'environnement (CI), sinon ~/.config/traduction-webtoon/.env.
+def fichierSignature = new File(System.getProperty("user.home"), ".config/traduction-webtoon/.env")
+def reglages = new Properties()
+if (fichierSignature.isFile()) {
+    fichierSignature.withInputStream { reglages.load(it) }
+}
+def reglage = { String nom -> System.getenv(nom) ?: reglages.getProperty(nom) }
+def cle = reglage("ANDROID_KEYSTORE")
+def motDePasse = reglage("ANDROID_KEYSTORE_PASSWORD")
+
 android {
     namespace "fr.eloi.traductionwebtoon"
     compileSdk 35
@@ -18,9 +28,16 @@ android {
         versionCode minutes
         versionName "0.3.${commits}"
     }
-    buildTypes {
-        release {
-            signingConfig signingConfigs.debug
+    // Sans clé, l'APK release sort non signé (non installable) : jamais signé avec la clé debug.
+    if (cle && motDePasse) {
+        signingConfigs {
+            release {
+                storeFile file(cle)
+                storePassword motDePasse
+                keyAlias "traduction-webtoon"
+                keyPassword motDePasse
+            }
         }
+        buildTypes.release.signingConfig signingConfigs.release
     }
 }

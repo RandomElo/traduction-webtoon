@@ -66,5 +66,11 @@ ruff check . && pytest -q
 - Variables utiles : `TRADUCTION_WEBTOON_OLLAMA_MODEL` impose un modèle, `TRADUCTION_WEBTOON_VISION_OCR=0` coupe la relecture par le modèle multimodal.
 - Données : `%APPDATA%\traduction-webtoon` (Windows) ou `~/.local/share/traduction-webtoon` (Linux).
 - Le client Android (`android/`) est un compagnon du PC : réglages, puis Autoriser le téléphone.
+  Le téléphone garde l'adresse du PC, pas le lien avec jeton : le cookie expire après une heure sans
+  usage, il faut alors recopier le lien.
+- APK signé : `android/creer-cle.sh` crée la clé (une fois) dans `~/.config/traduction-webtoon/` et
+  fabrique l'APK. À la main, les variables sont celles de `.env.example`, puis
+  `gradle -p android assembleRelease`. En CI, secrets `ANDROID_KEYSTORE_BASE64` (keystore en base64)
+  et `ANDROID_KEYSTORE_PASSWORD`. Alias de la clé : `traduction-webtoon`.
 
 </details>
