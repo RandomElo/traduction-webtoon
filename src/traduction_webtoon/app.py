@@ -10,7 +10,7 @@ import webbrowser
 
 from . import logs
 from .browser import launch
-from .library import data_dir
+from .config import data_dir
 from .ocr import tesseract_languages, use_bundled_tesseract
 from .server import App
 

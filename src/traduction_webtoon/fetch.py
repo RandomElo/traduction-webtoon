@@ -88,7 +88,7 @@ def make_transport(
     return PinnedTransport()
 
 
-def _get(client, url: str, allow_private: bool, referer: str | None = None):
+def http_get(client, url: str, allow_private: bool, referer: str | None = None):
     """GET avec redirections vérifiées une par une et taille plafonnée."""
     headers = {"Referer": referer} if referer else {}
     for _ in range(MAX_REDIRECTS + 1):
@@ -198,7 +198,7 @@ def load_page(
         transport=make_transport(transport, allow_private),
     ) as client:
         try:
-            data, ctype, url = _get(client, source, allow_private)
+            data, ctype, url = http_get(client, source, allow_private)
             if "html" not in ctype:
                 return decode_image(data), url
             links = find_images(data, url)
@@ -209,7 +209,7 @@ def load_page(
             best = None
             for link in links[:MAX_CANDIDATES]:
                 try:
-                    img_data, _, img_url = _get(client, link, allow_private, referer=url)
+                    img_data, _, img_url = http_get(client, link, allow_private, referer=url)
                     img = decode_image(img_data)
                 except (FetchError, httpx.HTTPError):
                     continue

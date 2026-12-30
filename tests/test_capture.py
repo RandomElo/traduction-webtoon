@@ -92,11 +92,11 @@ def test_scroll_stops_early_when_the_list_is_complete_and_stable(monkeypatch):
 
 
 def test_scroll_keeps_going_when_the_list_is_too_short(monkeypatch):
-    monkeypatch.setattr(browser, "END_QUIET_S", 0)
+    monkeypatch.setattr(browser.scroll, "END_QUIET_S", 0)
     page = EarlyPage(count=3)
     page.evaluate_state = None
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 8)
-    monkeypatch.setattr(browser, "MAX_SECONDS", 5)
+    monkeypatch.setattr(browser.scroll, "MAX_SCROLLS", 8)
+    monkeypatch.setattr(browser.scroll, "MAX_SECONDS", 5)
     browser._scroll(page)
     assert page.steps == 8  # secours : défilement actuel
 

@@ -5,7 +5,7 @@ import json
 import httpx
 from PIL import Image
 
-from traduction_webtoon import config, ocr, pipeline, translate
+from traduction_webtoon import config, ocr, ollama, pipeline, translate
 from traduction_webtoon.models import Block, Page, PageDir
 
 GB = 1024**3
@@ -17,23 +17,23 @@ def tags(*items):
 
 def test_pick_model_takes_the_best_one_that_fits_with_one_gb_margin():
     models = tags(("gemma3:12b", 8.1), ("qwen3:8b", 5.2), ("gemma3:4b", 3.3))
-    assert translate.pick_model(models, 8192) == "qwen3:8b"  # 12b ne tient pas dans 7 Go
-    assert translate.pick_model(models, 12288) == "gemma3:12b"
-    assert translate.pick_model(models, 8192, recommended="gemma3:4b") == "gemma3:4b"
+    assert ollama.pick_model(models, 8192) == "qwen3:8b"  # 12b ne tient pas dans 7 Go
+    assert ollama.pick_model(models, 12288) == "gemma3:12b"
+    assert ollama.pick_model(models, 8192, recommended="gemma3:4b") == "gemma3:4b"
 
 
 def test_pick_model_falls_back_to_the_default():
     models = tags(("qwen3:8b", 5.2), ("gemma3:12b", 8.1))
-    assert translate.pick_model(models, 0) == "gemma3:12b"  # carte inconnue : ordre habituel
-    assert translate.pick_model(models, 2048) == "gemma3:12b"  # rien ne tient : défaut
-    assert translate.pick_model([{"name": "gemma3:12b"}], 8192) == "gemma3:12b"  # tailles inconnues
-    assert translate.pick_model([{"name": "nomic-embed-text"}], 8192) is None
+    assert ollama.pick_model(models, 0) == "gemma3:12b"  # carte inconnue : ordre habituel
+    assert ollama.pick_model(models, 2048) == "gemma3:12b"  # rien ne tient : défaut
+    assert ollama.pick_model([{"name": "gemma3:12b"}], 8192) == "gemma3:12b"  # tailles inconnues
+    assert ollama.pick_model([{"name": "nomic-embed-text"}], 8192) is None
 
 
 def test_user_choice_beats_the_vram_choice(monkeypatch):
     monkeypatch.setenv("TRADUCTION_WEBTOON_OLLAMA_MODEL", "mistral:7b")
     t = httpx.MockTransport(lambda r: httpx.Response(200, json={"models": tags(("gemma3:4b", 3))}))
-    assert translate.ollama_model(t) == "mistral:7b"
+    assert ollama.ollama_model(t) == "mistral:7b"
 
 
 def test_model_is_picked_from_the_detected_vram(monkeypatch):
@@ -41,10 +41,10 @@ def test_model_is_picked_from_the_detected_vram(monkeypatch):
 
     monkeypatch.delenv("TRADUCTION_WEBTOON_OLLAMA_MODEL", raising=False)
     config.set_chosen(None, None)
-    monkeypatch.setattr(translate, "_hardware", lambda: Hardware("amd", "RX", 8192, 32768, 8, "linux"))
+    monkeypatch.setattr(ollama, "_hardware", lambda: Hardware("amd", "RX", 8192, 32768, 8, "linux"))
     body = {"models": tags(("gemma3:12b", 8.1), ("qwen3:8b", 5.2))}
     t = httpx.MockTransport(lambda r: httpx.Response(200, json=body))
-    assert translate.ollama_model(t) == "qwen3:8b"
+    assert ollama.ollama_model(t) == "qwen3:8b"
 
 
 def test_tags_are_cached_and_shared(monkeypatch):
@@ -54,43 +54,43 @@ def test_tags_are_cached_and_shared(monkeypatch):
         calls.append(request.url.path)
         return httpx.Response(200, json={"models": [{"name": "gemma3:12b"}]})
 
-    monkeypatch.setattr(translate, "_ollama_client",
+    monkeypatch.setattr(ollama, "_ollama_client",
                         lambda transport=None: httpx.Client(base_url="http://x", transport=httpx.MockTransport(handler)))
-    translate.reset_ollama_cache()
-    assert translate.ollama_installed() == ["gemma3:12b"]
-    assert translate.ollama_model() == "gemma3:12b"
+    ollama.reset_ollama_cache()
+    assert ollama.ollama_installed() == ["gemma3:12b"]
+    assert ollama.ollama_model() == "gemma3:12b"
     assert ocr._vision_model() in (None, "gemma3:12b")
     assert calls == ["/api/tags"]
-    translate.reset_ollama_cache()
-    ocr._vision_cache.clear()
+    ollama.reset_ollama_cache()
+    ollama._vision_cache.clear()
 
 
 def test_chat_keeps_stats_and_logs_them(caplog):
     data = {"message": {"content": "1|Salut"}, "load_duration": 2_000_000_000, "prompt_eval_count": 300,
             "prompt_eval_duration": 500_000_000, "eval_count": 40, "eval_duration": 2_000_000_000}
     t = httpx.MockTransport(lambda r: httpx.Response(200, json=data))
-    with caplog.at_level("DEBUG", logger="traduction_webtoon.translate"):
-        assert translate.ollama_chat({"model": "m"}, t) == "1|Salut"
-    stats = translate.last_stats()
+    with caplog.at_level("DEBUG", logger="traduction_webtoon.ollama"):
+        assert ollama.ollama_chat({"model": "m"}, t) == "1|Salut"
+    stats = ollama.last_stats()
     assert stats["load_s"] == 2.0 and stats["prompt_tokens"] == 300 and stats["tokens_per_s"] == 20.0
     assert "20.0 jetons/s" in caplog.text
     stats["load_s"] = 99  # copie : le registre interne ne bouge pas
-    assert translate.last_stats()["load_s"] == 2.0
+    assert ollama.last_stats()["load_s"] == 2.0
 
 
 def test_overflow_is_detected_and_warned_once(caplog, monkeypatch):
-    monkeypatch.setattr(translate, "_overflowing", False)
-    translate._overflow_warned.discard("big")
+    monkeypatch.setattr(ollama, "_overflowing", False)
+    ollama._overflow_warned.discard("big")
     t = httpx.MockTransport(lambda r: httpx.Response(200, json={"models": [
         {"name": "big", "size": 9 * GB, "size_vram": 6 * GB}, {"name": "ok", "size": 4, "size_vram": 4}]}))
     with caplog.at_level("WARNING"):
-        assert translate.check_overflow("big", t) is True
-        assert translate.check_overflow("big", t) is True
-        assert translate.check_overflow("ok", t) is False
+        assert ollama.check_overflow("big", t) is True
+        assert ollama.check_overflow("big", t) is True
+        assert ollama.check_overflow("ok", t) is False
     assert caplog.text.count("déborde sur le processeur") == 1
-    assert translate.ollama_options()["num_thread"] == config.cpu_budget()
-    monkeypatch.setattr(translate, "_overflowing", False)
-    assert "num_thread" not in translate.ollama_options()
+    assert ollama.ollama_options()["num_thread"] == config.cpu_budget()
+    monkeypatch.setattr(ollama, "_overflowing", False)
+    assert "num_thread" not in ollama.ollama_options()
 
 
 def test_thread_caps(monkeypatch):
@@ -201,3 +201,16 @@ def test_credits_detection_can_be_disabled(monkeypatch):
     assert config.skip_credits() is False
     monkeypatch.delenv("TRADUCTION_WEBTOON_SKIP_CREDITS")
     assert config.skip_credits() is True
+
+
+def test_remote_http_ollama_is_reported_once(monkeypatch, caplog):
+    monkeypatch.setattr(ollama, "_warned_hosts", set())
+    with caplog.at_level("WARNING", logger="traduction_webtoon.ollama"):
+        for host in ("127.0.0.1:11434", "localhost", "https://serveur.home"):
+            monkeypatch.setenv("OLLAMA_HOST", host)
+            ollama._ollama_url()
+        assert caplog.text == ""
+        monkeypatch.setenv("OLLAMA_HOST", "http://serveur.home:11434")
+        ollama._ollama_url()
+        ollama._ollama_url()
+    assert caplog.text.count("sans chiffrement") == 1

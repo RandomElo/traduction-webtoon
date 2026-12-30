@@ -132,7 +132,7 @@ def test_translate_passes_options_and_counts_failures(quiet, tmp_path, monkeypat
 def test_doctor(quiet, monkeypatch, capsys):
     monkeypatch.setattr(cli.ocr, "tesseract_languages", lambda: ["eng"])
     monkeypatch.setattr(cli.ocr, "has_manga_ocr", lambda: False)
-    monkeypatch.setattr(cli.translate, "ollama_model", lambda: None)
+    monkeypatch.setattr(cli.ollama, "ollama_model", lambda: None)
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
     assert "Tesseract eng : ok" in out and "Tesseract kor : absent" in out

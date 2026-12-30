@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 
 from PIL import Image
 
-from .config import data_dir  # noqa: F401 - réexporté : cli et app l'importent d'ici
 from .models import FINAL_NAME, PageDir
 
 log = logging.getLogger(__name__)

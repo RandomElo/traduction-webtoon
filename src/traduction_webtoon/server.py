@@ -21,14 +21,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import activity, browser, config, hardware, logs, progress, work
-from .crawler import Fetcher, find_series
-from .fetch import FetchError, check_url
+from . import activity, browser, config, hardware, logs, progress, services, work
+from .crawler import Fetcher
+from .fetch import FetchError
 from .jobs import Worker
 from .library import Library, write_json
-from .models import LANGS, TRANSLATORS, BadRequest, PageDir, require
-from .pipeline import edit_page
-from .translate import ollama_installed, translator_status
+from .models import BadRequest, PageDir
+from .ollama import ollama_installed, translator_status
 
 WEB = Path(__file__).parent / "web"
 STATIC = {
@@ -38,10 +37,8 @@ STATIC = {
     "/archivo.ttf": ("archivo.ttf", "font/ttf"),
 }
 MAX_BODY = 1024 * 1024
-MAX_TRIAL_CHAPTER = 9999
 RELEASE_WAIT = 30  # secondes d'attente du worker avant un effacement
 IMAGE_KINDS = {"final": "final", "original": "original"}  # ?k= d'une page : fichier servi
-MAX_TEXT_LENGTH = 2000  # une traduction corrigée à la main
 TOKEN_BYTES = 32
 BAD_TOKEN_DELAY = 0.3  # secondes : freine les essais de jetons
 SOCKET_TIMEOUT = 15  # secondes
@@ -114,7 +111,7 @@ class App:
         if not (isinstance(self.config["token"], str) and self.config["token"]):
             self.config["token"] = defaults["token"]
         rank = self.config["trial_chapter"]
-        if type(rank) is not int or not 0 <= rank <= MAX_TRIAL_CHAPTER:
+        if type(rank) is not int or not 0 <= rank <= services.MAX_TRIAL_CHAPTER:
             self.config["trial_chapter"] = defaults["trial_chapter"]
 
     def _apply_chosen(self) -> None:
@@ -157,6 +154,22 @@ class App:
             return None, avg_pages, None
         eta = pages_left * speed + (current["eta_s"] if current and current.get("eta_s") else 0)
         return int(eta), avg_pages, float(speed)
+
+    def apply_settings(self, values: dict[str, Any]) -> None:
+        with self._config_lock:
+            self.config.update(values)
+            self.save_config()
+        self.worker.wake.set()
+
+    def choose_hardware(self, chosen: tuple[str, int] | None) -> None:
+        with self._config_lock:
+            if chosen is None:
+                self.config.pop("ollama_model", None)
+                self.config.pop("parallel", None)
+            else:
+                self.config["ollama_model"], self.config["parallel"] = chosen
+            self._apply_chosen()
+            self.save_config()
 
     def save_config(self) -> None:
         with self._config_lock:
@@ -414,17 +427,29 @@ class Handler(BaseHTTPRequestHandler):
                 return getattr(self, name)(match, *args)
         raise KeyError(path)
 
-    def do_GET(self) -> None:
-        if not self._check():
-            return
+    def _dispatch(self, handle: Callable[[], None]) -> None:
+        """Une seule correspondance entre exceptions et réponses, pour GET et POST."""
+        path = urlparse(self.path).path
         try:
-            self._route(GET_ROUTES, urlparse(self.path).path)
+            handle()
+        except FetchError as exc:
+            log.warning("%s : %s", path, exc)
+            self._json({"error": str(exc)}, 400)
+        except BadRequest as exc:
+            self._json({"error": str(exc)}, 400)
         except (KeyError, FileNotFoundError):
             self._json({"error": "Introuvable"}, 404)
         except (BrokenPipeError, ConnectionResetError):
             pass  # le navigateur a fermé la connexion
+        except (ValueError, TypeError, AttributeError):
+            log.warning("Requête invalide", exc_info=True)
+            self._json({"error": "Requête invalide"}, 400)
         except Exception:  # noqa: BLE001 - journalisée puis signalée
             self._crash()
+
+    def do_GET(self) -> None:
+        if self._check():
+            self._dispatch(lambda: self._route(GET_ROUTES, urlparse(self.path).path))
 
     def _get_static(self, m: re.Match[str]) -> None:
         name, ctype = STATIC[m[0]]
@@ -489,197 +514,56 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Traduction-Webtoon") != "1":
             self._json({"error": "Requête refusée"}, 403)
             return
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-            if not 0 <= length <= MAX_BODY:
-                self._json({"error": "Requête trop grande"}, 413)
-                return
-            data = json.loads(self.rfile.read(length) or b"{}")
-            if not isinstance(data, dict):
-                raise BadRequest("Le corps doit être un objet JSON")
-            self.new_cookie = None
-            path = urlparse(self.path).path
-            if PC_ONLY.fullmatch(path) and not self._require_local("Effacer se fait depuis le PC"):
-                return
-            result = self._route(POST_ROUTES, path, data)
-            headers = [("Set-Cookie", self.new_cookie)] if self.new_cookie else []
-            self._json(result, headers=headers)
-        except FetchError as exc:
-            log.warning("%s : %s", urlparse(self.path).path, exc)
-            self._json({"error": str(exc)}, 400)
-        except BadRequest as exc:
-            self._json({"error": str(exc)}, 400)
-        except (KeyError, FileNotFoundError):
-            self._json({"error": "Introuvable"}, 404)
-        except (ValueError, TypeError, AttributeError):
-            log.warning("Requête invalide", exc_info=True)
-            self._json({"error": "Requête invalide"}, 400)
-        except Exception:  # noqa: BLE001 - journalisée puis signalée
-            self._crash()
+        self._dispatch(self._answer_post)
+
+    def _answer_post(self) -> None:
+        length = int(self.headers.get("Content-Length", 0))
+        if not 0 <= length <= MAX_BODY:
+            self._json({"error": "Requête trop grande"}, 413)
+            return
+        data = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(data, dict):
+            raise BadRequest("Le corps doit être un objet JSON")
+        path = urlparse(self.path).path
+        if PC_ONLY.fullmatch(path) and not self._require_local("Effacer se fait depuis le PC"):
+            return
+        self.new_cookie = None
+        result = self._route(POST_ROUTES, path, data)
+        headers = [("Set-Cookie", self.new_cookie)] if self.new_cookie else []
+        self._json(result, headers=headers)
 
     def _post_preview(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        url = require(data, "url", kind=str)
-        progress.current.start(url)
-        began = time.monotonic()
-        fetcher = self.app.make_fetcher()
-        try:
-            title, chapters = find_series(
-                fetcher, url, data.get("selector") or None, bool(data.get("browser"))
-            )
-        except FetchError as exc:
-            progress.current.fail(str(exc), exc.status)
-            activity.log("error", f"Lecture du site impossible : {str(exc)[:120]}")
-            raise
-        except Exception:
-            progress.current.fail("Erreur interne : consultez le journal")
-            raise
-        finally:
-            fetcher.close()
-        progress.current.finish()
-        activity.log("ok", f"Site lu : {len(chapters)} chapitres trouvés",
-                     dur=time.monotonic() - began)
-        return {"title": title, "chapters": [vars(c) for c in chapters]}
-
-    def _check_series_urls(self, url: str, chapters: list[Any]) -> None:
-        """Refuse tout de suite une adresse privée (un contrôle par site, pas par chapitre)."""
-        fetcher = self.app.make_fetcher()
-        try:
-            allow_private = fetcher.allow_private
-        finally:
-            fetcher.close()
-        urls = [url]
-        for chapter in chapters:
-            if not isinstance(chapter, dict) or not isinstance(chapter.get("url"), str):
-                raise BadRequest("Chapitre invalide")
-            urls.append(chapter["url"])
-        for one_per_site in {urlparse(u).hostname or u: u for u in urls}.values():
-            check_url(one_per_site, allow_private)
+        return services.preview(self.app, data)
 
     def _post_series(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        app, lib = self.app, self.app.library
-        if data.get("confirm") is not True:
-            raise FetchError("Confirmez que la licence autorise la traduction")
-        url = require(data, "url", kind=str)
-        title = str(require(data, "title"))
-        lang = require(data, "lang", LANGS)
-        translator = require(data, "translator", TRANSLATORS)
-        chapters = require(data, "chapters", kind=list)
-        self._check_series_urls(url, chapters)
-        with lib.lock:
-            sid = lib.add(url, title, lang, translator, chapters)
-            lib.update(
-                sid,
-                image_selector=str(data.get("image_selector") or "") or None,
-                browser=bool(data.get("browser")),
-            )
-        activity.log("info", f"Série ajoutée : {title[:80]} ({len(chapters)} chapitres)")
-        app.worker.wake.set()
-        return {"id": sid}
+        return services.add_series(self.app, data)
 
     def _post_series_action(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        app, sid, action = self.app, m[1], m[2]
-        title = app.library.get(sid)["title"]  # KeyError -> 404
-        if action == "delete":
-            app.library.delete(sid)
-            if app.worker.active and app.worker.active[0] == sid:
-                work.current.idle()  # le bandeau ne doit plus montrer un travail abandonné
-            activity.log("info", f"Série supprimée : {title[:80]}")
-        elif action == "reset":
-            app.release(sid)
-            app.library.reset_series(sid)
-            activity.log("info", f"Série réinitialisée : {title[:80]}")
-            app.worker.wake.set()
-        else:
-            app.library.set_paused(sid, action == "pause")
-            activity.log("pause" if action == "pause" else "info",
-                         f"{'Pause' if action == 'pause' else 'Reprise'} : {title[:80]}")
-            app.worker.wake.set()
+        services.series_action(self.app, m[1], m[2])
         return {}
 
     def _post_chapter_action(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        app, lib = self.app, self.app.library
-        sid, cid, action = m[1], m[2], m[3]
-        lib.check_chapter(sid, cid)  # KeyError -> 404
-        title = next(c["title"] for c in lib.get(sid)["chapters"] if c["id"] == cid)
-        if action == "retry":
-            lib.retry_chapter(sid, cid)
-            activity.log("info", f"Nouvel essai demandé : {title[:80]}")
-        else:
-            released = app.release(sid, cid)
-            lib.reset_chapter(sid, cid, removed=action == "delete")
-            if released:  # c'est la réinitialisation qui a mis la série en pause : on la relance
-                lib.set_paused(sid, False)
-            activity.log("info", f"{title[:80]} " + (
-                "supprimé (pages et images effacées)" if action == "delete" else "réinitialisé"))
-        app.worker.wake.set()
+        services.chapter_action(self.app, m[1], m[2], m[3])
         return {}
 
     def _post_page(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        texts = require(data, "texts", kind=dict)
-        folder = self.app.library.page_dir(m[1], m[2], int(m[3]))
-        edit_page(folder, texts, MAX_TEXT_LENGTH)
+        services.correct_page(self.app, m[1], m[2], int(m[3]), data)
         return {}
 
     def _post_redo(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        self.app.library.request_redo(m[1], m[2], int(m[3]))
-        self.app.worker.wake.set()
+        services.redo_page(self.app, m[1], m[2], int(m[3]))
         return {}
-
-    def _check_hardware(self, value: object) -> tuple[str, int] | None:
-        """(modèle, parallélisme) demandés, ou None pour revenir au réglage d'origine."""
-        if value is None or value is False:
-            return None
-        if not isinstance(value, dict):
-            raise BadRequest("Réglage du matériel invalide")
-        model, parallel = value.get("model", ""), value.get("parallel", 1)
-        if not isinstance(model, str) or len(model) > 80 or not re.fullmatch(r"[\w.:/-]*", model):
-            raise BadRequest("Nom de modèle invalide")
-        if isinstance(parallel, bool) or not isinstance(parallel, int) or not 1 <= parallel <= config.MAX_PARALLEL:
-            raise BadRequest(f"Le parallélisme va de 1 à {config.MAX_PARALLEL}")
-        return model, parallel
-
-    def _apply_hardware(self, chosen: tuple[str, int] | None) -> None:
-        app = self.app
-        if chosen is None:
-            app.config.pop("ollama_model", None)
-            app.config.pop("parallel", None)
-        else:
-            app.config["ollama_model"], app.config["parallel"] = chosen
-        app._apply_chosen()
-        app.save_config()
 
     def _get_hardware(self, m: re.Match[str]) -> None:
         self._json(self.app.hardware_info())
 
     def _post_settings(self, m: re.Match[str], data: dict[str, Any]) -> dict[str, Any]:
-        app = self.app
         if not self._is_local():
             raise FetchError("Les réglages se changent depuis le PC")
-        # Tout est vérifié avant d'appliquer quoi que ce soit.
-        values: dict[str, Any] = {}
-        if "trial" in data:
-            values["trial"] = bool(data["trial"])
-        if "trial_chapter" in data:
-            rank = data["trial_chapter"]
-            if rank in (None, ""):
-                rank = 0
-            if isinstance(rank, bool) or not isinstance(rank, int) or not 0 <= rank <= MAX_TRIAL_CHAPTER:
-                raise BadRequest(f"Le chapitre d'essai va de 1 à {MAX_TRIAL_CHAPTER} (0 : automatique)")
-            values["trial_chapter"] = rank
-        hardware_set = "hardware" in data  # bouton « Appliquer » : modèle et parallélisme conseillés
-        chosen = self._check_hardware(data["hardware"]) if hardware_set else None
-        if "lan" in data and app.set_lan(bool(data["lan"])):
+        if services.update_settings(self.app, data):
             # Le navigateur du PC garde l'accès avec le nouveau jeton.
-            self.new_cookie = app.cookie_header(app.config["token"])
-        if hardware_set:
-            self._apply_hardware(chosen)
-        if values:
-            with app._config_lock:
-                app.config.update(values)
-                app.save_config()
-            app.worker.wake.set()
+            self.new_cookie = self.app.cookie_header(self.app.config["token"])
         return {}
-
 
 _ID = r"([a-z0-9-]+)"
 # Actions qui effacent : jamais depuis le réseau local.

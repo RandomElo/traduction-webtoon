@@ -98,7 +98,7 @@ class Page:
 def clock(monkeypatch):
     """Horloge factice : n'avance que par les attentes de la page (ou à la main)."""
     now = [1000.0]
-    monkeypatch.setattr(browser.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(browser.scroll.time, "monotonic", lambda: now[0])
     return now
 
 
@@ -119,7 +119,7 @@ def test_golden_call_sequence(clock):
     head = [("load", "networkidle", browser.FIRST_SETTLE_MS), "content", ("move", 640, 500)]
     assert page.log[: len(head)] == head
     assert page.log[len(head)] == ("inner", 2000)
-    assert page.log[len(head) + 1] == ("wait", browser.SCROLL_PAUSE_MS)
+    assert page.log[len(head) + 1] == ("wait", browser.scroll.SCROLL_PAUSE_MS)
     # Fin : balayage des images, repos réseau court, instantané final.
     assert page.log[-3:] == ["unloaded", ("load", "networkidle", browser.SETTLE_MS), "content"]
     assert snapshots[0] == "<p>0</p>" and snapshots[-1] == "<p>3</p>"
@@ -155,15 +155,15 @@ def test_default_viewport_when_page_has_none(clock):
 
 
 def test_stops_at_max_scrolls(clock, monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 7)
+    monkeypatch.setattr(browser.scroll, "MAX_SCROLLS", 7)
     page = timed(Page(total=10_000, per_step=1), clock)
     browser._scroll(page)
     assert len(page.steps()) == 7
 
 
 def test_periodic_snapshots_only_when_html_changes(clock, monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 9)
-    monkeypatch.setattr(browser, "SNAPSHOT_EVERY", 3)
+    monkeypatch.setattr(browser.scroll, "MAX_SCROLLS", 9)
+    monkeypatch.setattr(browser.scroll, "SNAPSHOT_EVERY", 3)
     page = timed(Page(total=10_000, per_step=1), clock)
     snapshots = browser._scroll(page)
     assert snapshots[:4] == ["<p>0</p>", "<p>3</p>", "<p>6</p>", "<p>9</p>"]
@@ -174,7 +174,7 @@ def test_periodic_snapshots_only_when_html_changes(clock, monkeypatch):
 
 
 def test_overall_deadline(clock, monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SECONDS", 1)
+    monkeypatch.setattr(browser.scroll, "MAX_SECONDS", 1)
     page = timed(Page(total=10_000, per_step=1), clock)
     browser._scroll(page)
     # 100 ms par pas (pause + une relecture, une image de plus) : la seconde coupe la boucle.
@@ -182,8 +182,8 @@ def test_overall_deadline(clock, monkeypatch):
 
 
 def test_pending_images_are_waited_for_at_most_load_wait_ms(clock, monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 2)
-    monkeypatch.setattr(browser, "SCROLL_PAUSE_MS", 7)
+    monkeypatch.setattr(browser.scroll, "MAX_SCROLLS", 2)
+    monkeypatch.setattr(browser.scroll, "SCROLL_PAUSE_MS", 7)
     page = timed(Page(total=6, pending=1), clock)
     browser._scroll(page)
     waits = [e[1] for e in page.log if isinstance(e, tuple) and e[0] == "wait"]
@@ -208,7 +208,7 @@ def test_load_more_is_clicked_then_scrolling_resumes(clock):
 
 
 def test_load_more_is_bounded(clock, monkeypatch):
-    monkeypatch.setattr(browser, "MAX_LOAD_MORE", 3)
+    monkeypatch.setattr(browser.scroll, "MAX_LOAD_MORE", 3)
     page = timed(Page(total=3), clock)
     page.more_left = 100
     browser._scroll(page)
@@ -293,7 +293,7 @@ def test_early_stop_without_capture_still_sweeps(clock):
 
 
 def test_no_early_stop_with_few_images(clock, monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 6)
+    monkeypatch.setattr(browser.scroll, "MAX_SCROLLS", 6)
     page = timed(Page(total=browser.EARLY_MIN_IMAGES - 1, per_step=10, end=False), clock)
     browser._scroll(page)
     assert len(page.steps()) == 6
@@ -320,11 +320,11 @@ def test_capture_without_any_response_does_not_count_as_covering():
 
 def test_sweep_rounds_stop_after_three_or_when_nothing_is_left(clock, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser, "_sweep", lambda page, images: calls.append(1) or 1)
+    monkeypatch.setattr(browser.scroll, "_sweep", lambda page, images: calls.append(1) or 1)
     browser._scroll(timed(Page(total=3), clock))
     assert len(calls) == browser.SWEEP_ROUNDS
     calls.clear()
-    monkeypatch.setattr(browser, "_sweep", lambda page, images: calls.append(1) or 0)
+    monkeypatch.setattr(browser.scroll, "_sweep", lambda page, images: calls.append(1) or 0)
     browser._scroll(timed(Page(total=3), clock))
     assert len(calls) == 1
 
@@ -364,11 +364,11 @@ def test_sweep_visits_each_missing_image_and_reports_what_is_left():
 
 
 def test_sweep_is_bounded(monkeypatch):
-    monkeypatch.setattr(browser, "SWEEP_MAX", 2)
+    monkeypatch.setattr(browser.scroll, "SWEEP_MAX", 2)
     page = Sweep([1, 2, 3, 4])
     browser._sweep(page, {})
     assert page.visited == [1, 2]
-    monkeypatch.setattr(browser, "SWEEP_SECONDS", -1)
+    monkeypatch.setattr(browser.scroll, "SWEEP_SECONDS", -1)
     page = Sweep([1, 2])
     browser._sweep(page, {})
     assert page.visited == []

@@ -12,7 +12,7 @@ import threading
 import httpx
 import pytest
 
-from traduction_webtoon import logs, translate
+from traduction_webtoon import logs, ollama, services
 from traduction_webtoon import server as server_module
 from traduction_webtoon.fetch import FetchError
 from traduction_webtoon.server import COOKIE, App
@@ -24,12 +24,12 @@ PHONE = "127.0.0.2"
 @pytest.fixture(autouse=True)
 def no_llm(monkeypatch):
     monkeypatch.setenv("OLLAMA_HOST", "127.0.0.1:9")
-    translate.reset_ollama_cache()
-    translate.reset_translator_status()
+    ollama.reset_ollama_cache()
+    ollama.reset_translator_status()
     monkeypatch.setattr(server_module, "BAD_TOKEN_DELAY", 0)
     yield
-    translate.reset_ollama_cache()
-    translate.reset_translator_status()
+    ollama.reset_ollama_cache()
+    ollama.reset_translator_status()
 
 
 class NoFetch:
@@ -204,11 +204,11 @@ def test_preview_errors_reach_the_client(app, api, monkeypatch):
     def refused(*a, **k):
         raise FetchError("Le site refuse")
 
-    monkeypatch.setattr(server_module, "find_series", refused)
+    monkeypatch.setattr(services, "find_series", refused)
     r = api.post("/api/preview", json={"url": "https://example.org/s"})
     assert (r.status_code, r.json()) == (400, {"error": "Le site refuse"})
-    assert server_module.progress.current.snapshot()["stage"] == "error"
-    server_module.progress.current.finish()
+    assert services.progress.current.snapshot()["stage"] == "error"
+    services.progress.current.finish()
     assert api.post("/api/preview", json={}).status_code == 400
 
 

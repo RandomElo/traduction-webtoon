@@ -121,9 +121,9 @@ def test_has_words(text, expected):
 
 
 def test_resolve_translator_local_engines(monkeypatch):
-    monkeypatch.setattr(pipeline.translate, "ollama_model", lambda: "m")
+    monkeypatch.setattr(pipeline.ollama, "ollama_model", lambda: "m")
     assert pipeline.resolve_translator("auto") == "ollama"
-    monkeypatch.setattr(pipeline.translate, "ollama_model", lambda: None)
+    monkeypatch.setattr(pipeline.ollama, "ollama_model", lambda: None)
     assert pipeline.resolve_translator("auto") == "local"
     assert pipeline.resolve_translator("google") == "google"
     assert pipeline.engine_label("local") == "hors ligne"

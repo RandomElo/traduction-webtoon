@@ -66,7 +66,7 @@ class FakePage:
 
 
 def run(page, monkeypatch):
-    monkeypatch.setattr(browser, "END_QUIET_S", 0)
+    monkeypatch.setattr(browser.scroll, "END_QUIET_S", 0)
     return browser._scroll(page)
 
 
@@ -101,20 +101,20 @@ def test_step_is_two_viewports(monkeypatch):
 
 def test_waits_while_images_are_loading(monkeypatch):
     waits = []
-    monkeypatch.setattr(browser, "SCROLL_PAUSE_MS", 70)
+    monkeypatch.setattr(browser.scroll, "SCROLL_PAUSE_MS", 70)
     page = FakePage(total=9, slow_images=3)
     page.wait_for_timeout = waits.append
     run(page, monkeypatch)
     assert waits.count(browser.LOAD_POLL_MS) >= 3  # attente adaptative, pas une pause fixe
-    assert waits.count(browser.SCROLL_PAUSE_MS) == len(page.steps)
+    assert waits.count(browser.scroll.SCROLL_PAUSE_MS) == len(page.steps)
 
 
 def test_stops_at_the_end_only_after_a_quiet_moment(monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr(browser.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(browser.scroll.time, "monotonic", lambda: clock[0])
     page = FakePage(total=6)
     page.wait_for_timeout = lambda ms: clock.__setitem__(0, clock[0] + ms / 1000)
-    monkeypatch.setattr(browser, "END_QUIET_S", 1.5)
+    monkeypatch.setattr(browser.scroll, "END_QUIET_S", 1.5)
     browser._scroll(page)
     # 6 images en 2 pas, puis au moins 1,5 s sans rien de neuf avant de conclure.
     assert len(page.steps) > 2 + browser.END_CONFIRMATIONS - 1

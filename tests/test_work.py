@@ -116,7 +116,7 @@ def test_process_image_calls_on_step_in_order(tmp_path, monkeypatch):
 
 
 def test_ollama_label_shows_model(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline.translate, "translator_status", lambda: "qwen3:8b")
+    monkeypatch.setattr(pipeline.ollama, "translator_status", lambda: "qwen3:8b")
     assert pipeline.engine_label("ollama") == "qwen3:8b"
     assert pipeline.engine_label("local") == "hors ligne"
 

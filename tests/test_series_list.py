@@ -81,8 +81,8 @@ def test_pager_appearing_late_is_still_found():
 def test_no_numbered_pages_stops_quickly_without_image_scroll(monkeypatch):
     import time
 
-    monkeypatch.setattr(browser, "PAGER_GRACE_S", 0.1)
-    monkeypatch.setattr(browser, "FALLBACK_WAIT_MS", 50)
+    monkeypatch.setattr(browser.series, "PAGER_GRACE_S", 0.1)
+    monkeypatch.setattr(browser.series, "FALLBACK_WAIT_MS", 50)
     page = FakeListPage(rows=20, paged=False)
     original = page.evaluate
 
@@ -103,15 +103,15 @@ def test_no_numbered_pages_stops_quickly_without_image_scroll(monkeypatch):
 
 
 def test_pager_page_budget(monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 3)
+    monkeypatch.setattr(browser.series, "MAX_SCROLLS", 3)
     assert len(browser._read_series(FakeListPage(rows=400))) == 3
 
 
 def test_kind_series_does_not_scroll(monkeypatch):
-    monkeypatch.setattr(browser, "_scroll", lambda page: pytest.fail("défilement de chapitre"))
-    monkeypatch.setattr(browser, "_read_series", lambda page, on_page=None: ["serie"])
+    monkeypatch.setattr(browser.session, "_scroll", lambda page: pytest.fail("défilement de chapitre"))
+    monkeypatch.setattr(browser.session, "_read_series", lambda page, on_page=None: ["serie"])
     assert browser._read(object(), browser.KIND_SERIES) == ["serie"]
-    monkeypatch.setattr(browser, "_scroll", lambda page: ["chapitre"])
+    monkeypatch.setattr(browser.session, "_scroll", lambda page: ["chapitre"])
     assert browser._read(object(), browser.KIND_CHAPTER) == ["chapitre"]
 
 
@@ -224,15 +224,15 @@ def fake_render(monkeypatch):
             return False
 
     steps = []
-    browser._window_hosts.clear()
-    monkeypatch.setattr(browser, "check_url", lambda *a: None)
-    monkeypatch.setattr(browser, "_guard_proxy", no_guard)
-    monkeypatch.setattr(browser, "_try_headless", lambda *a: steps.append("headless"))
-    monkeypatch.setattr(browser, "_solve_visible", lambda *a: steps.append("visible") or ["<html>"])
+    browser.session._window_hosts.clear()
+    monkeypatch.setattr(browser.session, "check_url", lambda *a: None)
+    monkeypatch.setattr(browser.session, "_guard_proxy", no_guard)
+    monkeypatch.setattr(browser.session, "_try_headless", lambda *a: steps.append("headless"))
+    monkeypatch.setattr(browser.session, "_solve_visible", lambda *a: steps.append("visible") or ["<html>"])
     monkeypatch.setattr(browser.config, "has_display", lambda: True)
     monkeypatch.setattr(sync_api, "sync_playwright", FakePlaywright)
     yield steps
-    browser._window_hosts.clear()
+    browser.session._window_hosts.clear()
 
 
 def test_host_needing_a_window_skips_the_headless_attempt(fake_render):
@@ -254,11 +254,11 @@ def test_refused_plain_fetch_goes_straight_to_the_window(fake_render):
 def test_window_memory_expires_and_headless_success_clears_it(fake_render, monkeypatch):
     browser.render("https://a.test/x")
     fake_render.clear()
-    monkeypatch.setattr(browser, "WINDOW_MEMORY_SECONDS", -1)  # mémoire périmée
-    monkeypatch.setattr(browser, "_try_headless", lambda *a: fake_render.append("headless") or ["<ok>"])
+    monkeypatch.setattr(browser.session, "WINDOW_MEMORY_SECONDS", -1)  # mémoire périmée
+    monkeypatch.setattr(browser.session, "_try_headless", lambda *a: fake_render.append("headless") or ["<ok>"])
     assert browser.render("https://a.test/x")[0] == ["<ok>"]
     assert fake_render == ["headless"]
-    assert "a.test" not in browser._window_hosts  # le site marche de nouveau sans fenêtre
+    assert "a.test" not in browser.session._window_hosts  # le site marche de nouveau sans fenêtre
 
 
 def test_no_screen_never_skips_headless(fake_render, monkeypatch):

@@ -201,7 +201,8 @@ def detect() -> Hardware:
         ram = _ram_mb(system)
         vendor, name, vram = _gpu(system, ram)
         return Hardware(vendor, name, max(vram, 0), max(ram, 0), os.cpu_count() or 1, system)
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError, LookupError, RuntimeError,
+            subprocess.SubprocessError):
         log.debug("Détection du matériel impossible", exc_info=True)
         return Hardware("none", "", 0, 0, os.cpu_count() or 1, _os_name())
 
@@ -251,5 +252,5 @@ def lower_priority() -> bool:
             return bool(kernel.SetPriorityClass(kernel.GetCurrentProcess(), below_normal))
         os.nice(10)
         return True
-    except Exception:  # noqa: BLE001
+    except (OSError, AttributeError):  # priorité refusée ou fonction absente
         return False

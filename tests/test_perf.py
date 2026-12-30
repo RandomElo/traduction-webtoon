@@ -6,7 +6,7 @@ import httpx
 from PIL import Image
 from test_app import app  # noqa: F401 - fixture
 
-from traduction_webtoon import browser, translate
+from traduction_webtoon import browser, ollama
 from traduction_webtoon.models import Block, Page
 from traduction_webtoon.pipeline import render
 from traduction_webtoon.server import COOKIE
@@ -14,21 +14,21 @@ from traduction_webtoon.server import COOKIE
 
 def test_translator_status_is_cached_for_ten_seconds(monkeypatch):
     now = [100.0]
-    monkeypatch.setattr(translate.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ollama.time, "monotonic", lambda: now[0])
     calls = []
-    monkeypatch.setattr(translate, "ollama_model", lambda: calls.append("o") or "m")
-    translate.reset_translator_status()
-    assert translate.translator_status() == "m"
+    monkeypatch.setattr(ollama, "ollama_model", lambda: calls.append("o") or "m")
+    ollama.reset_translator_status()
+    assert ollama.translator_status() == "m"
     now[0] += 9
-    translate.translator_status()
+    ollama.translator_status()
     assert calls == ["o"]
     now[0] += 2
-    translate.translator_status()
+    ollama.translator_status()
     assert calls == ["o", "o"]
-    translate.reset_translator_status()
-    translate.translator_status()
+    ollama.reset_translator_status()
+    ollama.translator_status()
     assert len(calls) == 3
-    translate.reset_translator_status()
+    ollama.reset_translator_status()
 
 
 def test_render_stores_size_and_reader_uses_it(tmp_path):
@@ -69,8 +69,8 @@ def test_reader_endpoint_with_and_without_stored_size(app):  # noqa: F811
 
 
 def test_browser_keeps_images_within_caps(monkeypatch):
-    monkeypatch.setattr(browser, "MAX_KEPT_BYTES", 10)
-    monkeypatch.setattr(browser, "MAX_KEPT_IMAGES", 3)
+    monkeypatch.setattr(browser.capture, "MAX_KEPT_BYTES", 10)
+    monkeypatch.setattr(browser.capture, "MAX_KEPT_IMAGES", 3)
     images: dict[str, bytes] = {}
     assert browser._keep(images, "a", b"1234")
     assert browser._keep(images, "b", b"1234")

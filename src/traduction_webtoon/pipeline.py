@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import config, ocr, translate
+from . import config, ocr, ollama, translate
 from . import detect as det
 from .erase import erase
 from .fetch import load_page
@@ -35,7 +35,7 @@ def resolve_translator(name: str) -> str:
     """Moteur à utiliser. Un nom inconnu (moteur retiré, resté dans une série) vaut « auto »."""
     if name != "auto" and name in (*TRANSLATORS, "none"):
         return name
-    return "ollama" if translate.ollama_model() else "local"
+    return "ollama" if ollama.ollama_model() else "local"
 
 
 class Cancelled(Exception):
@@ -61,7 +61,7 @@ def _gated(opts: Options) -> contextlib.AbstractContextManager:
 def engine_label(translator: str) -> str:
     """Nom du moteur de traduction tel qu'on l'affiche (modèle pour Ollama)."""
     if translator == "ollama":
-        return translate.translator_status() or "Ollama"
+        return ollama.translator_status() or "Ollama"
     return {"google": "Google", "local": "hors ligne"}.get(translator, translator)
 
 

@@ -10,9 +10,9 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import detect, logs, ocr, translate
+from . import detect, logs, ocr, ollama, translate
+from .config import data_dir
 from .fetch import FetchError
-from .library import data_dir
 from .models import LANGS, TRANSLATORS
 from .pipeline import Options, process, render
 
@@ -32,7 +32,7 @@ def doctor() -> None:
     for code in ("jpn", "jpn_vert", "eng", "kor"):
         print(f"Tesseract {code} :", "ok" if code in langs else "absent")
     print("manga-ocr :", "installé" if ocr.has_manga_ocr() else "non installé")
-    print("Ollama :", translate.ollama_model() or "absent")
+    print("Ollama :", ollama.ollama_model() or "absent")
 
 
 def main(argv: list[str] | None = None) -> int:

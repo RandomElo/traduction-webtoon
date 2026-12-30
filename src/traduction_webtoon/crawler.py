@@ -24,7 +24,7 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 from . import browser, progress
-from .fetch import USER_AGENT, FetchError, _get, decode_image, image_size, make_transport
+from .fetch import USER_AGENT, FetchError, decode_image, http_get, image_size, make_transport
 from .logs import timed
 
 MAX_LIST_PAGES = 50
@@ -94,7 +94,7 @@ class Fetcher:
             if root not in self._robots:
                 robots = RobotFileParser()
                 try:
-                    data, _, _ = _get(self.client, root + "/robots.txt", self.allow_private)
+                    data, _, _ = http_get(self.client, root + "/robots.txt", self.allow_private)
                     robots.parse(data.decode("utf-8", "replace").splitlines())
                 except FetchError as exc:
                     if exc.status in (401, 403) or (exc.status or 0) >= 500:
@@ -159,7 +159,7 @@ class Fetcher:
                 self._wait(urlparse(url).netloc)
                 try:
                     self.stats["downloaded"] += 1
-                    return _get(self.client, url, self.allow_private, referer)
+                    return http_get(self.client, url, self.allow_private, referer)
                 except FetchError as exc:
                     if exc.status not in (429, 503) or attempt == 3:
                         raise

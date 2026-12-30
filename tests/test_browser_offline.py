@@ -101,8 +101,8 @@ CAPTCHA = """<meta charset="utf-8"><title>Just a moment...</title>
 @pytest.mark.browser
 def test_captcha_waits_for_the_human(site, tmp_path, monkeypatch):
     (tmp_path / "captcha.html").write_text(CAPTCHA, "utf-8")
-    monkeypatch.setattr(browser, "AUTO_WAIT", 1)
-    monkeypatch.setattr(browser, "HUMAN_WAIT", 2)
+    monkeypatch.setattr(browser.session, "AUTO_WAIT", 1)
+    monkeypatch.setattr(browser.session, "HUMAN_WAIT", 2)
     profile = tmp_path / "profile"
     options = {"allow_private": True, "profile": profile, "show": False}
     try:
@@ -116,13 +116,20 @@ def test_captcha_waits_for_the_human(site, tmp_path, monkeypatch):
     assert "Chapitre 1" in html[-1]
 
 
+def navigating(message):
+    """Erreur de Playwright pendant une navigation (aussi RuntimeError, attendu par les tests)."""
+    from playwright.sync_api import Error
+
+    return type("Navigating", (Error, RuntimeError), {})(message)
+
+
 class FakePage:
     def __init__(self, title="Série", challenge=False, broken=False, closed=False):
         self._title, self._challenge, self._broken, self._closed = title, challenge, broken, closed
 
     def title(self):
         if self._broken:
-            raise RuntimeError("navigation en cours")
+            raise navigating("navigation en cours")
         return self._title
 
     def evaluate(self, script):
@@ -185,11 +192,11 @@ def test_render_splits_headless_then_visible(monkeypatch):
         yield None
 
     steps = []
-    monkeypatch.setattr(browser, "check_url", lambda *a: None)
-    monkeypatch.setattr(browser, "_guard_proxy", no_guard)
-    monkeypatch.setattr(browser, "_try_headless", lambda *a: steps.append("headless"))
+    monkeypatch.setattr(browser.session, "check_url", lambda *a: None)
+    monkeypatch.setattr(browser.session, "_guard_proxy", no_guard)
+    monkeypatch.setattr(browser.session, "_try_headless", lambda *a: steps.append("headless"))
     monkeypatch.setattr(
-        browser, "_solve_visible", lambda *a: steps.append("visible") or ["<html>"]
+        browser.session, "_solve_visible", lambda *a: steps.append("visible") or ["<html>"]
     )
     monkeypatch.setattr(browser.config, "has_display", lambda: True)
 
@@ -293,8 +300,8 @@ def test_navigation_during_the_visible_wait_is_not_a_closed_window(monkeypatch):
     from playwright.sync_api import Error
 
     page = NavigatingPage(Error("Execution context was destroyed, most likely because of a navigation"))
-    monkeypatch.setattr(browser, "_visit", _fake_visit(page))
-    monkeypatch.setattr(browser, "_scroll", lambda p: ["<html>ok"])
+    monkeypatch.setattr(browser.session, "_visit", _fake_visit(page))
+    monkeypatch.setattr(browser.session, "_scroll", lambda p: ["<html>ok"])
     result = browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
     assert result == ["<html>ok"]
 
@@ -304,18 +311,18 @@ def test_really_closed_window_is_reported_and_other_errors_keep_their_message(mo
     from playwright.sync_api import Error
 
     closed = FakePage(closed=True)
-    monkeypatch.setattr(browser, "_visit", _fake_visit(closed))
-    monkeypatch.setattr(browser, "_passes", lambda p, s: (_ for _ in ()).throw(Error("boom")))
+    monkeypatch.setattr(browser.session, "_visit", _fake_visit(closed))
+    monkeypatch.setattr(browser.session, "_passes", lambda p, s: (_ for _ in ()).throw(Error("boom")))
     with pytest.raises(browser.CaptchaError, match="Fenêtre fermée"):
         browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
 
-    monkeypatch.setattr(browser, "_visit", _fake_visit(FakePage()))
+    monkeypatch.setattr(browser.session, "_visit", _fake_visit(FakePage()))
     with pytest.raises(browser.BrowserError, match="boom") as info:
         browser._solve_visible(None, "https://e.org/", False, {}, "p", None, True, None)
     assert not isinstance(info.value, browser.CaptchaError)
 
     monkeypatch.setattr(
-        browser, "_passes",
+        browser.session, "_passes",
         lambda p, s: (_ for _ in ()).throw(Error("Target page, context or browser has been closed")),
     )
     with pytest.raises(browser.CaptchaError, match="Fenêtre fermée"):
@@ -427,8 +434,8 @@ def _patch_chrome(monkeypatch, found="/usr/bin/google-chrome"):
         started.append(FakeProcess(command))
         return started[-1]
 
-    monkeypatch.setattr(browser.shutil, "which", lambda name: found if name == "google-chrome" else None)
-    monkeypatch.setattr(browser.subprocess, "Popen", popen)
+    monkeypatch.setattr(browser.chrome.shutil, "which", lambda name: found if name == "google-chrome" else None)
+    monkeypatch.setattr(browser.chrome.subprocess, "Popen", popen)
     monkeypatch.setattr(browser.config, "browser_path", lambda: None)
     monkeypatch.setattr(browser.config, "https_proxy", lambda: None)
     return started
@@ -475,7 +482,7 @@ def test_launch_real_chrome_falls_back_without_chrome_or_on_connect_error(monkey
     assert not started
 
     started = _patch_chrome(monkeypatch)
-    monkeypatch.setattr(browser, "CDP_WAIT_SECONDS", 0)
+    monkeypatch.setattr(browser.chrome, "CDP_WAIT_SECONDS", 0)
     assert browser._launch_real_chrome(_cdp_playwright(error=RuntimeError("refused")), "u", "/p", None) is None
     assert started[0].terminated
 

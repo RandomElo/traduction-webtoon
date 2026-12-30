@@ -21,6 +21,7 @@ from .browser import CaptchaError
 from .crawler import Fetcher, chapter_images, stored_images
 from .library import Library, write_json
 from .models import Page, PageDir
+from .ollama import unload_ollama
 from .pipeline import (
     Cancelled,
     Options,
@@ -30,7 +31,7 @@ from .pipeline import (
     process_image,
     resolve_translator,
 )
-from .translate import PermanentTranslateError, TranslateError, unload_ollama
+from .translate import PermanentTranslateError, TranslateError
 
 RETRY_DELAYS = (60, 300, 900)
 POLL_SECONDS = 0.5  # contrôle de la pause pendant que des pages sont en cours
@@ -167,11 +168,8 @@ class Worker(threading.Thread):
         if not self._used_ollama:
             return
         self._used_ollama = False
-        try:
-            if unload_ollama():
-                log.info("Modèle Ollama bientôt libéré (plus rien à traduire)")
-        except Exception:
-            log.debug("Déchargement du modèle impossible", exc_info=True)
+        if unload_ollama():  # ne lève pas : False si Ollama ne répond pas
+            log.info("Modèle Ollama bientôt libéré (plus rien à traduire)")
 
     def _paused(self, sid: str) -> bool:
         try:

@@ -9,7 +9,7 @@ import pytest
 from test_regression_front import run as run_js
 from test_traduction_webtoon import make_page
 
-from traduction_webtoon import cli, pipeline, translate
+from traduction_webtoon import cli, ollama, pipeline, translate
 from traduction_webtoon.models import Block, Page
 from traduction_webtoon.server import App
 
@@ -28,11 +28,11 @@ class NoFetch:
 @pytest.fixture(autouse=True)
 def no_ollama(monkeypatch):
     monkeypatch.setenv("OLLAMA_HOST", "127.0.0.1:9")
-    translate.reset_ollama_cache()
-    translate.reset_translator_status()
+    ollama.reset_ollama_cache()
+    ollama.reset_translator_status()
     yield
-    translate.reset_ollama_cache()
-    translate.reset_translator_status()
+    ollama.reset_ollama_cache()
+    ollama.reset_translator_status()
 
 
 @pytest.fixture
@@ -52,9 +52,9 @@ def api(app):
 
 
 def test_series_saved_with_a_removed_engine_falls_back_to_auto(monkeypatch):
-    monkeypatch.setattr(translate, "ollama_model", lambda: None)
+    monkeypatch.setattr(ollama, "ollama_model", lambda: None)
     assert pipeline.resolve_translator("claude") == "local"
-    monkeypatch.setattr(translate, "ollama_model", lambda: "m")
+    monkeypatch.setattr(ollama, "ollama_model", lambda: "m")
     assert pipeline.resolve_translator("claude") == "ollama"
 
 

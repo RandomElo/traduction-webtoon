@@ -21,7 +21,7 @@ import httpx
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import config
+from . import config, ollama
 from .translate_lines import parse_numbered_lines
 
 log = logging.getLogger(__name__)
@@ -37,7 +37,6 @@ VISION_BELOW = 78
 SURE_CONF = 92  # au-dessus, un chiffre ou une barre dans la lecture ne la rend pas douteuse
 WEAK_WORD = 60  # un mot long en dessous : probablement une lettre mal lue (« ADSSIBLE »)
 VISION_TIMEOUT = 90  # secondes, + 15 par image : le chargement à froid du modèle en fait partie
-VISION_PREFERRED = ("gemma3", "qwen2.5vl", "llama3.2-vision", "llava", "minicpm-v", "mistral-small3")
 
 
 class OcrError(Exception):
@@ -198,39 +197,9 @@ def _read_tesseract(crop: Image.Image, code: str, vertical: bool) -> Reading:
 
 
 def _vision_model(transport=None) -> str | None:
-    """Modèle multimodal d'Ollama, ou None (Ollama absent, aucun modèle de vision, ou désactivé).
+    """Modèle multimodal d'Ollama, ou None (voir `ollama.vision_model`)."""
+    return ollama.vision_model(transport)
 
-    Même liste installée que la traduction (translate.ollama_tags). Le modèle de traduction est
-    réutilisé quand il sait lire les images : un seul modèle en mémoire, aucun rechargement."""
-    if os.environ.get("TRADUCTION_WEBTOON_VISION_OCR", "1") == "0":
-        return None
-    now = time.monotonic()
-    cached = _vision_cache.get("model")
-    if cached and now - cached[0] < 30 and transport is None:
-        return cached[1]
-    from . import translate
-
-    found = None
-    models = translate.ollama_tags(transport)
-    if models is not None:
-        names = [m["name"] for m in models]
-        if wanted := os.environ.get("TRADUCTION_WEBTOON_VISION_MODEL"):
-            found = wanted if wanted in names else None
-        else:
-            main = translate.ollama_model(transport)
-            if main and main in names and main.startswith(VISION_PREFERRED):
-                found = main
-            else:
-                for prefix in VISION_PREFERRED:
-                    found = next((n for n in names if n.startswith(prefix)), None)
-                    if found:
-                        break
-    if transport is None:
-        _vision_cache["model"] = (now, found)
-    return found
-
-
-_vision_cache: dict[str, tuple[float, str | None]] = {}
 
 VISION_PROMPT = (
     "Transcribe exactly the text written in this comic bubble image, in reading order. "
@@ -261,19 +230,17 @@ def _vision_image(crop: Image.Image) -> str:
 
 def _vision_chat(model: str, prompt: str, images: list[str], transport, num_predict: int,
                  schema: dict | None = None) -> str:
-    from . import translate
-
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt, "images": images}],
         "stream": False,
         "keep_alive": config.ollama_keep_alive(),
         # Même num_ctx que la traduction : sinon Ollama recharge le modèle à chaque changement.
-        "options": translate.ollama_options(temperature=0, num_predict=num_predict),
+        "options": ollama.ollama_options(temperature=0, num_predict=num_predict),
     }
     if schema:
         body["format"] = schema
-    return translate.ollama_chat(body, transport, timeout=VISION_TIMEOUT + 15 * len(images))
+    return ollama.ollama_chat(body, transport, timeout=VISION_TIMEOUT + 15 * len(images))
 
 
 def _clean_vision(text: str) -> str:

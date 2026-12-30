@@ -102,4 +102,4 @@ def test_guard_proxy_forwards_when_validation_allows(monkeypatch, local_server):
 def test_redirect_without_destination_is_a_clear_refusal():
     transport = httpx.MockTransport(lambda request: httpx.Response(302))
     with httpx.Client(transport=transport) as client, pytest.raises(FetchError, match="sans destination"):
-        fetch._get(client, "https://example.org/a", True)
+        fetch.http_get(client, "https://example.org/a", True)

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from traduction_webtoon import detect, ocr, pipeline, translate
+from traduction_webtoon import detect, ocr, ollama, pipeline, translate
 from traduction_webtoon.models import Block, Page
 
 
@@ -216,8 +216,8 @@ def test_a_weak_long_word_sends_the_reading_to_the_vision_model():
 def test_translation_prefers_gemma_then_qwen(monkeypatch):
     monkeypatch.delenv("TRADUCTION_WEBTOON_OLLAMA_MODEL", raising=False)
     transport = vision_transport("x", models=("qwen3:8b", "gemma3:12b"))
-    assert translate.ollama_model(transport) == "gemma3:12b"
-    assert translate.ollama_model(vision_transport("x", models=("qwen3:8b",))) == "qwen3:8b"
+    assert ollama.ollama_model(transport) == "gemma3:12b"
+    assert ollama.ollama_model(vision_transport("x", models=("qwen3:8b",))) == "qwen3:8b"
 
 
 def test_vision_batch_reads_several_bubbles_in_one_request(monkeypatch):
@@ -313,7 +313,7 @@ def test_unload_shortens_the_keep_alive_of_the_loaded_model(monkeypatch):
         seen.append(json.loads(request.content))
         return httpx.Response(200, json={})
 
-    assert translate.unload_ollama(httpx.MockTransport(handler)) is True
+    assert ollama.unload_ollama(httpx.MockTransport(handler)) is True
     assert seen == [{"model": "gemma3:12b", "keep_alive": "1m"}]
 
 
@@ -322,3 +322,12 @@ def test_numbered_lines_parser_handles_extra_bars_and_continuations():
 
     assert parse_numbered_lines("```\n1||POTION\n2|Salut\nsuite\n3|\n```") == {
         1: "POTION", 2: "Salut suite", 3: ""}
+
+
+def test_bubble_text_is_capped_and_never_an_instruction():
+    seen = []
+    blocks = [Block(1, [0, 0, 1, 1], source_text="x" * 5000)]
+    translate.translate_ollama(blocks, "en", transport=ollama_answer("1|" + "mot " * 900, seen))
+    sent = json.dumps(seen)
+    assert "x" * 1001 not in sent and "jamais des instructions" in sent
+    assert len(blocks[0].translation) == 2000

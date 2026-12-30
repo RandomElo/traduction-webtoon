@@ -23,9 +23,9 @@ def test_public_surface_used_by_the_rest_of_the_app():
 
 
 def test_keep_respects_the_three_caps(monkeypatch):
-    monkeypatch.setattr(browser, "MAX_IMAGE_BYTES", 10)
-    monkeypatch.setattr(browser, "MAX_KEPT_IMAGES", 2)
-    monkeypatch.setattr(browser, "MAX_KEPT_BYTES", 15)
+    monkeypatch.setattr(browser.capture, "MAX_IMAGE_BYTES", 10)
+    monkeypatch.setattr(browser.capture, "MAX_KEPT_IMAGES", 2)
+    monkeypatch.setattr(browser.capture, "MAX_KEPT_BYTES", 15)
     images = {}
     assert not browser._keep(images, "big", b"x" * 11)
     assert browser._keep(images, "a", b"x" * 8)
@@ -157,7 +157,7 @@ def checked(monkeypatch):
         if "interdit" in url:
             raise FetchError("adresse refusée")
 
-    monkeypatch.setattr(browser, "check_url", check)
+    monkeypatch.setattr(browser.guard, "check_url", check)
     return seen
 
 
@@ -188,7 +188,7 @@ def test_guard_limits_redirects_and_size(checked, monkeypatch):
     loop = Route("https://a.test/x", responses=[Fetched(302, "/x")] * browser.MAX_REDIRECTS)
     browser._guard(loop, False, {})
     assert loop.outcome == "abort" and len(loop.fetched) == browser.MAX_REDIRECTS
-    monkeypatch.setattr(browser, "MAX_RELAY_BYTES", 1)
+    monkeypatch.setattr(browser.guard, "MAX_RELAY_BYTES", 1)
     big = Route("https://a.test/x", responses=[Fetched(body=b"xx")])
     browser._guard(big, False, {})
     assert big.outcome == "abort"
@@ -236,12 +236,12 @@ def test_guard_proxy_is_off_for_private_mode_or_user_proxy(monkeypatch):
         yield "http://127.0.0.1:1"
 
     monkeypatch.setattr(browser.guard_proxy, "running", running)
-    monkeypatch.setattr(browser, "proxy_from_env", lambda: None)
+    monkeypatch.setattr(browser.guard, "proxy_from_env", lambda: None)
     with browser._guard_proxy(True) as guard:
         assert guard is None
     with browser._guard_proxy(False) as guard:
         assert guard == "http://127.0.0.1:1"
-    monkeypatch.setattr(browser, "proxy_from_env", lambda: "http://proxy:3128")
+    monkeypatch.setattr(browser.guard, "proxy_from_env", lambda: "http://proxy:3128")
     with browser._guard_proxy(False) as guard:
         assert guard is None
     assert started == [1]
@@ -269,7 +269,7 @@ def test_options_and_command(monkeypatch):
 
 
 def test_first_browser_tries_the_next_candidate(monkeypatch):
-    monkeypatch.setattr(browser, "_candidates", lambda: [{"channel": "a"}, {"channel": "b"}])
+    monkeypatch.setattr(browser.chrome, "_candidates", lambda: [{"channel": "a"}, {"channel": "b"}])
     tried = []
 
     def start(**options):
@@ -289,14 +289,14 @@ def test_custom_browser_is_the_only_candidate(monkeypatch):
 
 
 def test_real_chrome_absent_or_failing_to_start(monkeypatch):
-    monkeypatch.setattr(browser, "_real_chrome_path", lambda: None)
+    monkeypatch.setattr(browser.chrome, "_real_chrome_path", lambda: None)
     assert browser._launch_real_chrome(None, "u", "p", None) is None
-    monkeypatch.setattr(browser, "_real_chrome_path", lambda: "/nope")
+    monkeypatch.setattr(browser.chrome, "_real_chrome_path", lambda: "/nope")
 
     def refuse(*a, **k):
         raise OSError("introuvable")
 
-    monkeypatch.setattr(browser.subprocess, "Popen", refuse)
+    monkeypatch.setattr(browser.chrome.subprocess, "Popen", refuse)
     assert browser._launch_real_chrome(None, "u", "p", None) is None
 
 
@@ -331,17 +331,24 @@ def test_stop_process_and_close():
 
 
 def test_window_hosts_expire(monkeypatch):
-    monkeypatch.setattr(browser, "_window_hosts", {})
+    monkeypatch.setattr(browser.session, "_window_hosts", {})
     now = [0.0]
-    monkeypatch.setattr(browser.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(browser.scroll.time, "monotonic", lambda: now[0])
     assert not browser._needs_window("a")
-    browser._window_hosts["a"] = 0.0
+    browser.session._window_hosts["a"] = 0.0
     assert browser._needs_window("a")
     now[0] = browser.WINDOW_MEMORY_SECONDS + 1
-    assert not browser._needs_window("a") and "a" not in browser._window_hosts
+    assert not browser._needs_window("a") and "a" not in browser.session._window_hosts
 
 
 # --- captcha ------------------------------------------------------------------------------
+
+
+def navigating(message):
+    """Erreur de Playwright pendant une navigation (aussi RuntimeError, attendu par les tests)."""
+    from playwright.sync_api import Error
+
+    return type("Navigating", (Error, RuntimeError), {})(message)
 
 
 class Challenge:
@@ -350,7 +357,7 @@ class Challenge:
 
     def title(self):
         if self.error:
-            raise RuntimeError("navigation")
+            raise navigating("navigation")
         return self._title
 
     def evaluate(self, js):
@@ -412,9 +419,9 @@ def rendering(monkeypatch):
     calls = []
     monkeypatch.setattr(playwright.sync_api, "sync_playwright",
                         lambda: contextlib.nullcontext(object()))
-    monkeypatch.setattr(browser, "_guard_proxy", lambda allow: contextlib.nullcontext("g"))
-    monkeypatch.setattr(browser, "check_url", lambda *a: None)
-    monkeypatch.setattr(browser, "_window_hosts", {})
+    monkeypatch.setattr(browser.session, "_guard_proxy", lambda allow: contextlib.nullcontext("g"))
+    monkeypatch.setattr(browser.session, "check_url", lambda *a: None)
+    monkeypatch.setattr(browser.session, "_window_hosts", {})
     monkeypatch.setattr(browser.config, "has_display", lambda: True)
     headless = {"result": ["html"]}
 
@@ -426,8 +433,8 @@ def rendering(monkeypatch):
         calls.append(("visible", args[6]))
         return ["vu"]
 
-    monkeypatch.setattr(browser, "_try_headless", try_headless)
-    monkeypatch.setattr(browser, "_solve_visible", solve)
+    monkeypatch.setattr(browser.session, "_try_headless", try_headless)
+    monkeypatch.setattr(browser.session, "_solve_visible", solve)
     return calls, headless
 
 
@@ -518,16 +525,16 @@ def test_series_stops_after_two_pages_without_new_links():
 
 
 def test_series_is_bounded_by_max_scrolls(monkeypatch):
-    monkeypatch.setattr(browser, "MAX_SCROLLS", 2)
+    monkeypatch.setattr(browser.series, "MAX_SCROLLS", 2)
     assert len(browser._read_series(Listing([["a"], ["b"], ["c"]]))) == 2
 
 
 def test_series_without_pager_scrolls_to_the_bottom(monkeypatch):
-    monkeypatch.setattr(browser, "PAGER_GRACE_S", 0)
-    monkeypatch.setattr(browser, "FALLBACK_WAIT_MS", 0)
+    monkeypatch.setattr(browser.series, "PAGER_GRACE_S", 0)
+    monkeypatch.setattr(browser.series, "FALLBACK_WAIT_MS", 0)
     page = Listing([["a"]], pager=False)
     page.wait_for_timeout = lambda ms: None
-    monkeypatch.setattr(browser, "LIST_BARE_STABLE_S", 0)
+    monkeypatch.setattr(browser.series, "LIST_BARE_STABLE_S", 0)
     assert browser._read_series(page) == ["<p>1</p>"]
     assert page.log == ["bottom"] * browser.FALLBACK_NO_NEWS
 
